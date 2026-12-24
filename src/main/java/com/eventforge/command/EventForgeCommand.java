@@ -160,7 +160,7 @@ public class EventForgeCommand implements CommandExecutor, TabCompleter {
     }
 
     public java.util.Map<String, SubCommand> getSubCommands() {
-        return Collections.unmodifiableMap(subCommands);
+        return subCommands;
     }
 
     public EventForgePlugin getPlugin() {
