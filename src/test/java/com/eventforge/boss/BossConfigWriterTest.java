@@ -6,12 +6,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.eventforge.util.EventForgeLogger;
+
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
-
-import com.eventforge.util.EventForgeLogger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -20,17 +23,97 @@ class BossConfigWriterTest {
     @TempDir
     Path tempDir;
 
+    private Path bossDir;
     private BossConfigLoader loader;
     private BossConfigRegistry registry;
     private BossConfigWriter writer;
 
     @BeforeEach
     void setUp() {
-        Path bossDir = tempDir.resolve("EntityForge").resolve("Boss");
+        bossDir = tempDir.resolve("EntityForge").resolve("Boss");
         loader = new BossConfigLoader(bossDir,
                 new EventForgeLogger(java.util.logging.Logger.getGlobal()));
         registry = new BossConfigRegistry();
         writer = new BossConfigWriter(null, bossDir);
+    }
+
+    @Test
+    void testNullInput() {
+        assertNull(writer.create(null));
+    }
+
+    @Test
+    void testEmptyId() {
+        assertNull(writer.create(""));
+    }
+
+    @Test
+    void testLeadingWhitespace() {
+        assertNull(writer.create(" test"));
+    }
+
+    @Test
+    void testTrailingWhitespace() {
+        assertNull(writer.create("test "));
+    }
+
+    @Test
+    void testSpaceInName() {
+        assertNull(writer.create("boss name"));
+    }
+
+    @Test
+    void testSlashInName() {
+        assertNull(writer.create("boss/name"));
+    }
+
+    @Test
+    void testBackslashInName() {
+        assertNull(writer.create("boss\\name"));
+    }
+
+    @Test
+    void testPathTraversal() {
+        assertNull(writer.create("../boss"));
+    }
+
+    @Test
+    void testInvalidPunctuation() {
+        assertNull(writer.create("boss.name"));
+    }
+
+    @Test
+    void testExactly32Characters() {
+        String longId = "a".repeat(32);
+        BossConfig config = writer.create(longId);
+        assertNotNull(config);
+        assertEquals(longId, config.id().value());
+    }
+
+    @Test
+    void test33Characters() {
+        assertNull(writer.create("a".repeat(33)));
+    }
+
+    @Test
+    void testUppercaseNormalization() {
+        BossConfig config = writer.create("AncientGuardian");
+        assertNotNull(config);
+        assertEquals("ancientguardian", config.id().value());
+    }
+
+    @Test
+    void testValidLowercaseId() {
+        BossConfig config = writer.create("example_boss");
+        assertNotNull(config);
+        assertEquals("example_boss", config.id().value());
+    }
+
+    @Test
+    void testUnderscoreAndHyphen() {
+        BossConfig config = writer.create("boss-01_test");
+        assertNotNull(config);
+        assertEquals("boss-01_test", config.id().value());
     }
 
     @Test
@@ -40,8 +123,9 @@ class BossConfigWriterTest {
         assertEquals("test_boss", config.id().value());
         assertEquals(100.0, config.maxHealth());
         assertTrue(config.enabled());
+        assertEquals(EntityType.ZOMBIE, config.entityType());
 
-        Path file = tempDir.resolve("EntityForge").resolve("Boss").resolve("test_boss.yml");
+        Path file = bossDir.resolve("test_boss.yml");
         assertTrue(Files.exists(file));
 
         List<BossConfig> loaded = loader.loadAll();
@@ -54,25 +138,7 @@ class BossConfigWriterTest {
         BossConfig config = writer.create("AncientGuardian");
         assertNotNull(config);
         assertEquals("ancientguardian", config.id().value());
-        assertEquals("ancientguardian.yml",
-                tempDir.resolve("EntityForge").resolve("Boss").resolve("ancientguardian.yml").getFileName().toString());
-    }
-
-    @Test
-    void testExistingFileNotOverwritten() throws Exception {
-        BossConfig first = writer.create("existing_boss");
-        assertNotNull(first);
-
-        Path file = tempDir.resolve("EntityForge").resolve("Boss").resolve("existing_boss.yml");
-        List<String> originalLines = Files.readAllLines(file);
-        String originalContent = String.join("\n", originalLines);
-
-        BossConfig config = writer.create("existing_boss");
-        assertNull(config);
-
-        List<String> afterLines = Files.readAllLines(file);
-        String afterContent = String.join("\n", afterLines);
-        assertEquals(originalContent, afterContent);
+        assertTrue(Files.exists(bossDir.resolve("ancientguardian.yml")));
     }
 
     @Test
@@ -82,6 +148,64 @@ class BossConfigWriterTest {
         assertEquals(1, config.schemaVersion());
         assertEquals(EntityType.ZOMBIE, config.entityType());
         assertEquals(5, config.attributes().size());
+        assertEquals("A custom boss created with EntityForge.", config.description());
+    }
+
+    @Test
+    void testCorrectDirectory() throws Exception {
+        BossConfig config = writer.create("dir_test");
+        assertNotNull(config);
+        Path file = bossDir.resolve("dir_test.yml");
+        assertTrue(Files.exists(file));
+        assertTrue(file.startsWith(bossDir));
+    }
+
+    @Test
+    void testExistingYmlNotOverwritten() throws Exception {
+        BossConfig first = writer.create("existing_boss");
+        assertNotNull(first);
+
+        Path file = bossDir.resolve("existing_boss.yml");
+        String originalContent = String.join("\n", Files.readAllLines(file));
+
+        assertNull(writer.create("existing_boss"));
+
+        String afterContent = String.join("\n", Files.readAllLines(file));
+        assertEquals(originalContent, afterContent);
+    }
+
+    @Test
+    void testExistingYamlNotOverwritten() throws Exception {
+        Files.createDirectories(bossDir);
+        Path yamlFile = bossDir.resolve("cross_ext.yml");
+        Files.writeString(yamlFile,
+            "boss-schema-version: 1\nid: cross_ext\nenabled: true\ndisplay:\n  name: \"test\"\n  show-name: true\n  description: \"desc\"\nentity:\n  type: ZOMBIE\n  max-health: 50.0\n  attributes:\n    attack-damage: 5.0\n    movement-speed: 0.2\n    armor: 2.0\n    armor-toughness: 1.0\n    knockback-resistance: 0.1\n");
+
+        assertNull(writer.create("cross_ext"));
+        assertTrue(Files.exists(yamlFile));
+        assertTrue(String.join("\n", Files.readAllLines(yamlFile)).contains("cross_ext"));
+    }
+
+    @Test
+    void testExistingEmptyFilePreserved() throws Exception {
+        Files.createDirectories(bossDir);
+        Path file = bossDir.resolve("empty_file.yml");
+        Files.createFile(file);
+
+        assertNull(writer.create("empty_file"));
+        assertTrue(Files.exists(file));
+        assertEquals(0, Files.size(file));
+    }
+
+    @Test
+    void testExistingMalformedFilePreserved() throws Exception {
+        Files.createDirectories(bossDir);
+        Path file = bossDir.resolve("malformed.yml");
+        Files.writeString(file, "this:is:not:valid:yaml");
+
+        assertNull(writer.create("malformed"));
+        assertTrue(Files.exists(file));
+        assertTrue(String.join("\n", Files.readAllLines(file)).contains("not:valid"));
     }
 
     @Test
@@ -89,60 +213,96 @@ class BossConfigWriterTest {
         Path badDir = tempDir.resolve("bad");
         Files.createFile(badDir);
         BossConfigWriter badWriter = new BossConfigWriter(null, badDir.resolve("Boss"));
-        BossConfig config = badWriter.create("fail_boss");
-        assertNull(config);
+        assertNull(badWriter.create("fail_boss"));
         assertFalse(Files.exists(badDir.resolve("Boss").resolve("fail_boss.yml")));
     }
 
     @Test
-    void testEmptyId() throws Exception {
-        BossConfig config = writer.create("");
-        assertNull(config);
+    void testNoTempFilesLeftBehind() throws Exception {
+        assertNotNull(writer.create("temp_test"));
+        int tmpCount = countTmpFiles(bossDir);
+        assertEquals(0, tmpCount);
     }
 
     @Test
-    void testInvalidCharacters() throws Exception {
-        BossConfig config = writer.create("invalid name");
-        assertNull(config);
+    void testDuplicateRegistryIdRejected() throws Exception {
+        BossConfig first = writer.create("dup_registry");
+        assertNotNull(first);
+        assertTrue(registry.register(first));
+        assertNull(writer.create("dup_registry"));
     }
 
     @Test
-    void testPathTraversal() throws Exception {
-        BossConfig config = writer.create("../boss");
-        assertNull(config);
+    void testConcurrentCreationSameId() throws Exception {
+        String id = "concurrent_boss";
+        int threadCount = 8;
+        Thread[] threads = new Thread[threadCount];
+        BossConfig[] results = new BossConfig[threadCount];
+        CountDownLatch latch = new CountDownLatch(threadCount);
+        CyclicBarrier barrier = new CyclicBarrier(threadCount);
+
+        for (int i = 0; i < threadCount; i++) {
+            final int idx = i;
+            threads[i] = new Thread(() -> {
+                try { barrier.await(); } catch (Exception ignored) {}
+                results[idx] = writer.create(id);
+                latch.countDown();
+            });
+            threads[i].start();
+        }
+
+        latch.await();
+
+        int successCount = 0;
+        for (int i = 0; i < threadCount; i++) {
+            if (results[i] != null) successCount++;
+        }
+        assertEquals(1, successCount, "Expected exactly 1 successful creation");
+
+        int ymlCount = 0, yamlCount = 0;
+        if (Files.isDirectory(bossDir)) {
+            for (Path p : Files.list(bossDir).toList()) {
+                String name = p.getFileName().toString();
+                if (name.equals(id + ".yml")) ymlCount++;
+                if (name.equals(id + ".yaml")) yamlCount++;
+            }
+        }
+        assertEquals(1, ymlCount);
+        assertEquals(0, yamlCount);
+
+        int tmpCount = countTmpFiles(bossDir);
+        assertEquals(0, tmpCount);
+
+        List<BossConfig> loaded = loader.loadAll();
+        assertEquals(1, loaded.size());
+        assertEquals(id, loaded.get(0).id().value());
     }
 
     @Test
-    void testSlash() throws Exception {
-        BossConfig config = writer.create("boss/name");
-        assertNull(config);
-    }
-
-    @Test
-    void testBackslash() throws Exception {
-        BossConfig config = writer.create("boss\\name");
-        assertNull(config);
-    }
-
-    @Test
-    void testUppercaseNormalization() throws Exception {
-        BossConfig config = writer.create("AncientGuardian");
+    void testNormalBossPath() throws Exception {
+        BossConfig config = writer.create("normal_boss");
         assertNotNull(config);
-        assertEquals("ancientguardian", config.id().value());
+        Path file = bossDir.resolve("normal_boss.yml");
+        assertTrue(Files.exists(file));
+        assertTrue(file.startsWith(bossDir));
     }
 
     @Test
-    void testMaxLength() throws Exception {
-        String longId = "a".repeat(32);
-        BossConfig config = writer.create(longId);
-        assertNotNull(config);
-        assertEquals(longId, config.id().value());
+    void testNoTempFilesAfterSuccess() throws Exception {
+        assertNotNull(writer.create("cleanup_test"));
+        assertEquals(0, countTmpFiles(bossDir));
     }
 
-    @Test
-    void testOverLength() throws Exception {
-        String longId = "a".repeat(33);
-        BossConfig config = writer.create(longId);
-        assertNull(config);
+    private int countTmpFiles(Path dir) {
+        if (!Files.isDirectory(dir)) return 0;
+        try (var stream = Files.list(dir)) {
+            int count = 0;
+            for (Path p : stream.toList()) {
+                if (p.getFileName().toString().endsWith(".tmp")) count++;
+            }
+            return count;
+        } catch (IOException e) {
+            return -1;
+        }
     }
 }

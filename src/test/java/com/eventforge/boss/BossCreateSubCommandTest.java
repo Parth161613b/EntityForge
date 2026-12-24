@@ -6,10 +6,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-
 import com.eventforge.util.EventForgeLogger;
+
+import java.nio.file.Files;
+import java.util.List;
+import java.nio.file.Path;
+import java.nio.file.LinkOption;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -35,6 +37,8 @@ class BossCreateSubCommandTest {
         createCommand = new BossCreateSubCommand(bossCommand);
         sender = new TestCommandSender();
     }
+
+    // ========== COMMAND BEHAVIOR ==========
 
     @Test
     void testValidBossCreation() throws Exception {
@@ -100,18 +104,113 @@ class BossCreateSubCommandTest {
                 .anyMatch(m -> m.contains("permission")));
     }
 
+    // ========== DIRECT WRITER INPUT VALIDATION (via command) ==========
+
     @Test
-    void testCommandName() {
-        assertEquals("create", createCommand.getName());
+    void testLeadingWhitespace() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{" test"});
+        assertTrue(sender.getMessages().stream()
+                .anyMatch(m -> m.contains("whitespace")));
     }
 
     @Test
-    void testPermission() {
+    void testTrailingWhitespace() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{"test "});
+        assertTrue(sender.getMessages().stream()
+                .anyMatch(m -> m.contains("whitespace")));
+    }
+
+    @Test
+    void testSlashInName() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{"boss/name"});
+        assertTrue(sender.getMessages().stream()
+                .anyMatch(m -> m.contains("Invalid")));
+    }
+
+    @Test
+    void testBackslashInName() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{"boss\\name"});
+        assertTrue(sender.getMessages().stream()
+                .anyMatch(m -> m.contains("Invalid")));
+    }
+
+    @Test
+    void testInvalidPunctuation() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{"boss.name"});
+        assertTrue(sender.getMessages().stream()
+                .anyMatch(m -> m.contains("Invalid")));
+    }
+
+    @Test
+    void testEmptyName() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{""});
+        assertTrue(sender.getMessages().stream()
+                .anyMatch(m -> m.contains("Usage") || m.contains("Invalid")));
+    }
+
+    @Test
+    void testOverLengthName() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        String longName = "a".repeat(33);
+        createCommand.execute(sender, new String[]{longName});
+        assertTrue(sender.getMessages().stream()
+                .anyMatch(m -> m.contains("Invalid")));
+    }
+
+    // ========== EXISTING FILE PROTECTION ==========
+
+    @Test
+    void testExistingFileRejected() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{"existing_file"});
+        assertTrue(registry.contains(BossId.of("existing_file")));
+
+        // Try again - should be rejected
+        createCommand.execute(sender, new String[]{"existing_file"});
+        assertTrue(sender.getMessages().stream()
+                .anyMatch(m -> m.contains("already exists")));
+    }
+
+    @Test
+    void testExistingFileContentUnchanged() throws Exception {
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{"preserve_me"});
+
+        Path file = loader.getBossDir().resolve("preserve_me.yml");
+        List<String> original = Files.readAllLines(file);
+        String originalContent = String.join("\n", original);
+
+        // Try again
+        createCommand.execute(sender, new String[]{"preserve_me"});
+
+        List<String> after = Files.readAllLines(file);
+        String afterContent = String.join("\n", after);
+        assertEquals(originalContent, afterContent);
+    }
+
+    @Test
+    void testConsoleSenderSupported() throws Exception {
+        // isPlayerOnly returns false, so console can execute
+        assertFalse(createCommand.isPlayerOnly());
+        sender.setHasPermission("eventforge.boss.admin", true);
+        createCommand.execute(sender, new String[]{"console_boss"});
+        assertTrue(registry.contains(BossId.of("console_boss")));
+    }
+
+    @Test
+    void testCorrectPermission() {
         assertEquals("eventforge.boss.admin", createCommand.getPermission());
     }
 
     @Test
-    void testMinArgs() {
+    void testCommandMetadata() {
+        assertEquals("create", createCommand.getName());
         assertEquals(1, createCommand.getMinArgs());
     }
 
