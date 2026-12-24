@@ -6,6 +6,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.logging.Level;
@@ -15,6 +16,7 @@ public class BossConfigWriter {
     private final JavaPlugin plugin;
     private final EventForgeLogger logger;
     private final Path bossDir;
+    private volatile Path lastCreatedFile;
 
     public BossConfigWriter(JavaPlugin plugin, Path bossDir) {
         this.plugin = plugin;
@@ -24,6 +26,20 @@ public class BossConfigWriter {
     }
 
     public BossConfig create(String rawBossId) {
+        if (rawBossId == null) {
+            logger.warning("[EventForge] Invalid boss ID: null input");
+            return null;
+        }
+        String trimmed = rawBossId.trim();
+        if (trimmed.isEmpty()) {
+            logger.warning("[EventForge] Invalid boss ID: empty");
+            return null;
+        }
+        if (!rawBossId.equals(trimmed)) {
+            logger.warning("[EventForge] Invalid boss ID: leading/trailing whitespace");
+            return null;
+        }
+
         BossId bossId;
         try {
             bossId = BossId.of(rawBossId);
@@ -37,11 +53,11 @@ public class BossConfigWriter {
         Path ymlFile = bossDir.resolve(normalizedId + ".yml");
         Path yamlFile = bossDir.resolve(normalizedId + ".yaml");
 
-        if (fileExists(ymlFile)) {
+        if (fileExistsNoFollow(ymlFile)) {
             logger.warning("[EventForge] Boss config already exists: " + ymlFile);
             return null;
         }
-        if (fileExists(yamlFile)) {
+        if (fileExistsNoFollow(yamlFile)) {
             logger.warning("[EventForge] Boss config already exists: " + yamlFile);
             return null;
         }
@@ -62,14 +78,17 @@ public class BossConfigWriter {
             Files.writeString(tempFile, yamlContent, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
 
             YamlConfiguration config = YamlConfiguration.loadConfiguration(tempFile.toFile());
-            validated = BossConfigLoader.validateConfig(config, tempFile.getFileName().toString());
-            if (validated == null) {
-                logger.warning("[EventForge] Generated boss config failed validation: " + normalizedId);
+            BossConfigValidationResult result = BossConfigLoader.validateConfig(config, tempFile.getFileName().toString());
+            if (!result.isValid()) {
+                logger.warning("[EventForge] Generated boss config failed validation: " + normalizedId
+                        + " - " + result.error());
                 return null;
             }
+            validated = result.config();
 
             Files.move(tempFile, ymlFile);
             tempFile = null;
+            lastCreatedFile = ymlFile;
         } catch (java.nio.file.FileAlreadyExistsException ex) {
             logger.warning("[EventForge] Boss config was created by another operation: " + ymlFile);
             return null;
@@ -89,9 +108,13 @@ public class BossConfigWriter {
         return validated;
     }
 
-    private boolean fileExists(Path path) {
+    public Path getLastCreatedFile() {
+        return lastCreatedFile;
+    }
+
+    private boolean fileExistsNoFollow(Path path) {
         try {
-            return Files.exists(path);
+            return Files.exists(path, LinkOption.NOFOLLOW_LINKS);
         } catch (SecurityException ex) {
             logger.warning("[EventForge] Security exception checking file existence: " + path);
             return true;

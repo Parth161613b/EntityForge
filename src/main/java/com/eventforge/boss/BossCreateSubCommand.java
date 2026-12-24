@@ -11,8 +11,9 @@ import org.jetbrains.annotations.NotNull;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.nio.file.Path;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 
 /**
  * Handles /ef boss create <boss_name>.
@@ -93,10 +94,12 @@ public class BossCreateSubCommand implements BossCommand.BossSubCommand {
             return;
         }
 
-        // Check for existing file (both .yml and .yaml)
-        Path targetFile = parent.getLoader().getBossDir().resolve(bossId.value() + ".yml");
-        Path targetYaml = parent.getLoader().getBossDir().resolve(bossId.value() + ".yaml");
-        if (Files.exists(targetFile) || Files.exists(targetYaml)) {
+        // Check for existing file (both .yml and .yaml) using NOFOLLOW_LINKS
+        Path bossDir = parent.getLoader().getBossDir();
+        Path targetFile = bossDir.resolve(bossId.value() + ".yml");
+        Path targetYaml = bossDir.resolve(bossId.value() + ".yaml");
+        if (Files.exists(targetFile, LinkOption.NOFOLLOW_LINKS)
+                || Files.exists(targetYaml, LinkOption.NOFOLLOW_LINKS)) {
             sender.sendMessage(ChatColor.RED + "A boss configuration file already exists: " + bossId.value());
             return;
         }
@@ -120,10 +123,14 @@ public class BossCreateSubCommand implements BossCommand.BossSubCommand {
         if (!registered) {
             // Race condition: another thread registered first
             sender.sendMessage(ChatColor.RED + "A boss configuration with this ID already exists.");
-            // Clean up the file we just created
-            try {
-                java.nio.file.Files.deleteIfExists(targetFile);
-            } catch (Exception ignored) {
+            // Clean up only the file this operation created
+            Path createdFile = writer.getLastCreatedFile();
+            if (createdFile != null) {
+                try {
+                    Files.deleteIfExists(createdFile);
+                } catch (Exception ignored) {
+                    // Best effort cleanup
+                }
             }
             return;
         }

@@ -18,6 +18,52 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.logging.Level;
 
+/**
+ * Result of validating a boss configuration YAML.
+ * <p>
+ * Allows shared validation rules with detailed per-file diagnostics
+ * for both startup loading and generated-template validation.
+ */
+final class BossConfigValidationResult {
+
+    private final BossConfig config;
+    private final String error;
+
+    private BossConfigValidationResult(BossConfig config, String error) {
+        this.config = config;
+        this.error = error;
+    }
+
+    /**
+     * Returns the validated config, or null if validation failed.
+     */
+    public BossConfig config() {
+        return config;
+    }
+
+    /**
+     * Returns true if validation succeeded.
+     */
+    public boolean isValid() {
+        return config != null;
+    }
+
+    /**
+     * Returns the validation error message, or null if valid.
+     */
+    public String error() {
+        return error;
+    }
+
+    static BossConfigValidationResult valid(BossConfig config) {
+        return new BossConfigValidationResult(config, null);
+    }
+
+    static BossConfigValidationResult invalid(String error) {
+        return new BossConfigValidationResult(null, error);
+    }
+}
+
 public class BossConfigLoader {
 
     private static final int SUPPORTED_SCHEMA_VERSION = 1;
@@ -85,8 +131,9 @@ public class BossConfigLoader {
             String fileName = file.getFileName().toString();
             try {
                 YamlConfiguration config = YamlConfiguration.loadConfiguration(file.toFile());
-                BossConfig bossConfig = parseAndValidate(config, fileName);
-                if (bossConfig != null) {
+                BossConfigValidationResult result = validateConfig(config, fileName);
+                if (result.isValid()) {
+                    BossConfig bossConfig = result.config();
                     if (seenIds.contains(bossConfig.id().value())) {
                         logger.warning(
                                 "[EventForge] Duplicate boss ID: " + bossConfig.id()
@@ -108,10 +155,10 @@ public class BossConfigLoader {
         return configs;
     }
 
-    static BossConfig validateConfig(YamlConfiguration config, String fileName) {
+    static BossConfigValidationResult validateConfig(YamlConfiguration config, String fileName) {
         Object schemaVerObj = config.get("boss-schema-version");
         if (schemaVerObj == null) {
-            return null;
+            return BossConfigValidationResult.invalid("Missing boss-schema-version in " + fileName);
         }
         int schemaVersion;
         if (schemaVerObj instanceof Number) {
@@ -120,50 +167,57 @@ public class BossConfigLoader {
             try {
                 schemaVersion = Integer.parseInt((String) schemaVerObj);
             } catch (NumberFormatException ex) {
-                return null;
+                return BossConfigValidationResult.invalid(
+                        "Invalid boss-schema-version in " + fileName + ": " + schemaVerObj
+                );
             }
         } else {
-            return null;
+            return BossConfigValidationResult.invalid("Invalid boss-schema-version type in " + fileName);
         }
         if (schemaVersion != SUPPORTED_SCHEMA_VERSION) {
-            return null;
+            return BossConfigValidationResult.invalid(
+                    "Unsupported schema version " + schemaVersion
+                            + " in " + fileName + " (expected " + SUPPORTED_SCHEMA_VERSION + ")"
+            );
         }
 
         if (!config.isString("id")) {
-            return null;
+            return BossConfigValidationResult.invalid("Missing or invalid 'id' in " + fileName);
         }
         BossId id;
         try {
             id = BossId.of(config.getString("id"));
         } catch (IllegalArgumentException ex) {
-            return null;
+            return BossConfigValidationResult.invalid("Invalid boss ID in " + fileName + ": " + ex.getMessage());
         }
 
         boolean enabled = config.getBoolean("enabled", true);
 
         if (!config.isConfigurationSection("display")) {
-            return null;
+            return BossConfigValidationResult.invalid("Missing 'display' section in " + fileName);
         }
         ConfigurationSection display = config.getConfigurationSection("display");
         if (!display.isString("name")) {
-            return null;
+            return BossConfigValidationResult.invalid("Missing 'display.name' in " + fileName);
         }
         String displayName = display.getString("name");
         boolean showName = display.getBoolean("show-name", true);
         String description = display.getString("description", "");
 
         if (!config.isConfigurationSection("entity")) {
-            return null;
+            return BossConfigValidationResult.invalid("Missing 'entity' section in " + fileName);
         }
         ConfigurationSection entity = config.getConfigurationSection("entity");
         if (!entity.isString("type")) {
-            return null;
+            return BossConfigValidationResult.invalid("Missing 'entity.type' in " + fileName);
         }
         EntityType entityType;
         try {
             entityType = EntityType.valueOf(entity.getString("type").toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException ex) {
-            return null;
+            return BossConfigValidationResult.invalid(
+                    "Invalid entity type '" + entity.getString("type") + "' in " + fileName
+            );
         }
 
         Object maxHealthObj = entity.get("max-health");
@@ -174,13 +228,15 @@ public class BossConfigLoader {
             try {
                 maxHealth = Double.parseDouble((String) maxHealthObj);
             } catch (NumberFormatException ex) {
-                return null;
+                return BossConfigValidationResult.invalid(
+                        "Invalid entity.max-health in " + fileName + ": " + maxHealthObj
+                );
             }
         } else {
-            return null;
+            return BossConfigValidationResult.invalid("Missing entity.max-health in " + fileName);
         }
         if (maxHealth <= 0 || Double.isNaN(maxHealth) || Double.isInfinite(maxHealth)) {
-            return null;
+            return BossConfigValidationResult.invalid("Invalid max-health in " + fileName + ": " + maxHealth);
         }
 
         List<BossAttribute> attributes = new ArrayList<>();
@@ -195,32 +251,45 @@ public class BossConfigLoader {
                     try {
                         value = Double.parseDouble((String) valObj);
                     } catch (NumberFormatException ex) {
-                        return null;
+                        return BossConfigValidationResult.invalid(
+                                "Invalid attribute value for '" + key + "' in " + fileName
+                        );
                     }
                 } else {
-                    return null;
+                    return BossConfigValidationResult.invalid(
+                            "Invalid attribute value for '" + key + "' in " + fileName
+                    );
                 }
                 if (Double.isNaN(value) || Double.isInfinite(value)) {
-                    return null;
+                    return BossConfigValidationResult.invalid(
+                            "Non-finite attribute value for '" + key + "' in " + fileName
+                    );
                 }
                 if (!isValidAttribute(key)) {
-                    return null;
+                    return BossConfigValidationResult.invalid(
+                            "Unsupported attribute '" + key + "' in " + fileName
+                    );
                 }
                 if (!isValidAttributeValue(key, value)) {
-                    return null;
+                    return BossConfigValidationResult.invalid(
+                            "Attribute '" + key + "' value out of range: " + value + " in " + fileName
+                    );
                 }
                 attributes.add(new BossAttribute(key, value));
             }
         }
 
-        return new BossConfig(
-                schemaVersion, id, enabled, displayName, showName,
-                description, entityType, maxHealth, attributes
+        return BossConfigValidationResult.valid(
+                new BossConfig(
+                        schemaVersion, id, enabled, displayName, showName,
+                        description, entityType, maxHealth, attributes
+                )
         );
     }
 
     private BossConfig parseAndValidate(YamlConfiguration config, String fileName) {
-        return validateConfig(config, fileName);
+        BossConfigValidationResult result = validateConfig(config, fileName);
+        return result.isValid() ? result.config() : null;
     }
 
     private static final Set<String> VALID_ATTRIBUTES = Set.of(
