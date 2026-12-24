@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.logging.Level;
 
 public class BossConfigWriter {
@@ -16,7 +17,6 @@ public class BossConfigWriter {
     private final JavaPlugin plugin;
     private final EventForgeLogger logger;
     private final Path bossDir;
-    private volatile Path lastCreatedFile;
 
     public BossConfigWriter(JavaPlugin plugin, Path bossDir) {
         this.plugin = plugin;
@@ -26,26 +26,32 @@ public class BossConfigWriter {
     }
 
     public BossConfig create(String rawBossId) {
+        BossConfigCreationResult result = createOperation(rawBossId);
+        return result.isSuccess() ? result.config() : null;
+    }
+
+    public BossConfigCreationResult createOperation(String rawBossId) {
         if (rawBossId == null) {
             logger.warning("[EventForge] Invalid boss ID: null input");
-            return null;
+            return new BossConfigCreationResult(null, null, null);
         }
         String trimmed = rawBossId.trim();
         if (trimmed.isEmpty()) {
             logger.warning("[EventForge] Invalid boss ID: empty");
-            return null;
+            return new BossConfigCreationResult(null, null, null);
         }
         if (!rawBossId.equals(trimmed)) {
             logger.warning("[EventForge] Invalid boss ID: leading/trailing whitespace");
-            return null;
+            return new BossConfigCreationResult(null, null, null);
         }
 
         BossId bossId;
         try {
             bossId = BossId.of(rawBossId);
         } catch (IllegalArgumentException ex) {
-            logger.warning("[EventForge] Invalid boss ID: '" + rawBossId + "' - " + ex.getMessage());
-            return null;
+            logger.warning("[EventForge] Invalid boss ID: '" + rawBossId + "' - "
+                    + ex.getMessage());
+            return new BossConfigCreationResult(null, null, null);
         }
 
         String normalizedId = bossId.value();
@@ -55,46 +61,71 @@ public class BossConfigWriter {
 
         if (fileExistsNoFollow(ymlFile)) {
             logger.warning("[EventForge] Boss config already exists: " + ymlFile);
-            return null;
+            return new BossConfigCreationResult(null, null, null);
         }
         if (fileExistsNoFollow(yamlFile)) {
             logger.warning("[EventForge] Boss config already exists: " + yamlFile);
-            return null;
+            return new BossConfigCreationResult(null, null, null);
+        }
+
+        if (!isDirectoryHierarchySafe(bossDir)) {
+            logger.warning("[EventForge] Boss directory hierarchy is unsafe: "
+                    + bossDir + " - refusing to create configuration");
+            return new BossConfigCreationResult(null, null, null);
         }
 
         try {
             Files.createDirectories(bossDir);
         } catch (IOException ex) {
             logger.warning("[EventForge] Cannot create Boss directory: " + ex.getMessage());
-            return null;
+            return new BossConfigCreationResult(null, null, null);
+        }
+
+        if (!isDirectoryHierarchySafe(bossDir)) {
+            logger.warning("[EventForge] Boss directory hierarchy became unsafe "
+                    + "after creation: " + bossDir);
+            return new BossConfigCreationResult(null, null, null);
         }
 
         String yamlContent = generateTemplate(normalizedId);
 
-        BossConfig validated = null;
         Path tempFile = null;
         try {
             tempFile = Files.createTempFile(bossDir, normalizedId + "-", ".tmp");
-            Files.writeString(tempFile, yamlContent, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+            Files.writeString(tempFile, yamlContent,
+                    StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
 
             YamlConfiguration config = YamlConfiguration.loadConfiguration(tempFile.toFile());
-            BossConfigValidationResult result = BossConfigLoader.validateConfig(config, tempFile.getFileName().toString());
-            if (!result.isValid()) {
-                logger.warning("[EventForge] Generated boss config failed validation: " + normalizedId
-                        + " - " + result.error());
-                return null;
+            BossConfigValidationResult validation =
+                    BossConfigLoader.validateConfig(config, tempFile.getFileName().toString());
+            if (!validation.isValid()) {
+                logger.warning("[EventForge] Generated boss config failed validation: "
+                        + normalizedId + " - " + validation.error());
+                return new BossConfigCreationResult(null, null, null);
             }
-            validated = result.config();
+            BossConfig validated = validation.config();
 
             Files.move(tempFile, ymlFile);
             tempFile = null;
-            lastCreatedFile = ymlFile;
+
+            Object fileKey = null;
+            try {
+                BasicFileAttributes attrs = Files.readAttributes(
+                        ymlFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                fileKey = attrs.fileKey();
+            } catch (IOException ex) {
+                logger.warning("[EventForge] Could not capture file identity for "
+                        + ymlFile + ": " + ex.getMessage());
+            }
+
+            return new BossConfigCreationResult(validated, ymlFile, fileKey);
         } catch (java.nio.file.FileAlreadyExistsException ex) {
-            logger.warning("[EventForge] Boss config was created by another operation: " + ymlFile);
-            return null;
+            logger.warning("[EventForge] Boss config was created by another operation: "
+                    + ymlFile);
+            return new BossConfigCreationResult(null, null, null);
         } catch (IOException ex) {
             logger.warning("[EventForge] Failed to write boss config: " + ex.getMessage());
-            return null;
+            return new BossConfigCreationResult(null, null, null);
         } finally {
             if (tempFile != null) {
                 try {
@@ -103,20 +134,32 @@ public class BossConfigWriter {
                 }
             }
         }
-
-        logger.info("[EventForge] Created boss config: " + ymlFile);
-        return validated;
     }
 
-    public Path getLastCreatedFile() {
-        return lastCreatedFile;
+    private boolean isDirectoryHierarchySafe(Path dir) {
+        Path current = dir.toAbsolutePath().normalize();
+        while (current != null) {
+            if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)
+                    && Files.isSymbolicLink(current)) {
+                logger.warning("[EventForge] Symbolic link detected in boss directory "
+                        + "hierarchy: " + current);
+                return false;
+            }
+            Path parent = current.getParent();
+            if (parent == null || parent.equals(current)) {
+                break;
+            }
+            current = parent;
+        }
+        return true;
     }
 
     private boolean fileExistsNoFollow(Path path) {
         try {
             return Files.exists(path, LinkOption.NOFOLLOW_LINKS);
         } catch (SecurityException ex) {
-            logger.warning("[EventForge] Security exception checking file existence: " + path);
+            logger.warning("[EventForge] Security exception checking file existence: "
+                    + path);
             return true;
         }
     }
