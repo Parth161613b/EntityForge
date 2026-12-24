@@ -109,3 +109,6 @@ permissions:
   eventforge.admin.recovery:
     description: Recovery administration commands
     default: op
+  eventforge.boss.admin:
+    description: Boss administration commands
+    default: op

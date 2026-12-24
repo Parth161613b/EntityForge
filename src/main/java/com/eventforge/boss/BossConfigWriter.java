@@ -1,0 +1,136 @@
+package com.eventforge.boss;
+
+import com.eventforge.util.EventForgeLogger;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.logging.Level;
+
+public class BossConfigWriter {
+
+    private final JavaPlugin plugin;
+    private final EventForgeLogger logger;
+    private final Path bossDir;
+
+    public BossConfigWriter(JavaPlugin plugin, Path bossDir) {
+        this.plugin = plugin;
+        this.logger = plugin != null ? new EventForgeLogger(plugin)
+                : new EventForgeLogger(java.util.logging.Logger.getGlobal());
+        this.bossDir = bossDir;
+    }
+
+    public BossConfig create(String rawBossId) {
+        BossId bossId;
+        try {
+            bossId = BossId.of(rawBossId);
+        } catch (IllegalArgumentException ex) {
+            logger.warning("[EventForge] Invalid boss ID: '" + rawBossId + "' - " + ex.getMessage());
+            return null;
+        }
+
+        String normalizedId = bossId.value();
+
+        Path ymlFile = bossDir.resolve(normalizedId + ".yml");
+        Path yamlFile = bossDir.resolve(normalizedId + ".yaml");
+
+        if (fileExists(ymlFile)) {
+            logger.warning("[EventForge] Boss config already exists: " + ymlFile);
+            return null;
+        }
+        if (fileExists(yamlFile)) {
+            logger.warning("[EventForge] Boss config already exists: " + yamlFile);
+            return null;
+        }
+
+        try {
+            Files.createDirectories(bossDir);
+        } catch (IOException ex) {
+            logger.warning("[EventForge] Cannot create Boss directory: " + ex.getMessage());
+            return null;
+        }
+
+        String yamlContent = generateTemplate(normalizedId);
+
+        BossConfig validated = null;
+        Path tempFile = null;
+        try {
+            tempFile = Files.createTempFile(bossDir, normalizedId + "-", ".tmp");
+            Files.writeString(tempFile, yamlContent, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+
+            YamlConfiguration config = YamlConfiguration.loadConfiguration(tempFile.toFile());
+            validated = BossConfigLoader.validateConfig(config, tempFile.getFileName().toString());
+            if (validated == null) {
+                logger.warning("[EventForge] Generated boss config failed validation: " + normalizedId);
+                return null;
+            }
+
+            Files.move(tempFile, ymlFile);
+            tempFile = null;
+        } catch (java.nio.file.FileAlreadyExistsException ex) {
+            logger.warning("[EventForge] Boss config was created by another operation: " + ymlFile);
+            return null;
+        } catch (IOException ex) {
+            logger.warning("[EventForge] Failed to write boss config: " + ex.getMessage());
+            return null;
+        } finally {
+            if (tempFile != null) {
+                try {
+                    Files.deleteIfExists(tempFile);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+
+        logger.info("[EventForge] Created boss config: " + ymlFile);
+        return validated;
+    }
+
+    private boolean fileExists(Path path) {
+        try {
+            return Files.exists(path);
+        } catch (SecurityException ex) {
+            logger.warning("[EventForge] Security exception checking file existence: " + path);
+            return true;
+        }
+    }
+
+    private String generateTemplate(String bossId) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# EventForge Boss Configuration\n");
+        sb.append("# Schema version 1 - compatible with BossConfigLoader\n");
+        sb.append("boss-schema-version: 1\n");
+        sb.append("\n");
+        sb.append("# Unique boss identifier (lowercase, [a-z0-9_-]{1,32})\n");
+        sb.append("id: ").append(bossId).append("\n");
+        sb.append("\n");
+        sb.append("# Whether this boss definition is active\n");
+        sb.append("enabled: true\n");
+        sb.append("\n");
+        sb.append("display:\n");
+        sb.append("  # Boss display name (supports MiniMessage color codes)\n");
+        sb.append("  name: \"<red>Example Boss\"\n");
+        sb.append("  # Whether to show the boss name above the entity\n");
+        sb.append("  show-name: true\n");
+        sb.append("  # Description of this boss encounter\n");
+        sb.append("  description: \"A custom boss created with EntityForge.\"\n");
+        sb.append("\n");
+        sb.append("entity:\n");
+        sb.append("  # Vanilla Minecraft entity type (uppercase enum name)\n");
+        sb.append("  type: ZOMBIE\n");
+        sb.append("  # Maximum health in hit points\n");
+        sb.append("  max-health: 100.0\n");
+        sb.append("\n");
+        sb.append("  # Entity attributes (values must be finite and within valid ranges)\n");
+        sb.append("  attributes:\n");
+        sb.append("    attack-damage: 10.0\n");
+        sb.append("    movement-speed: 0.28\n");
+        sb.append("    armor: 8.0\n");
+        sb.append("    armor-toughness: 4.0\n");
+        sb.append("    knockback-resistance: 0.5\n");
+        return sb.toString();
+    }
+}
