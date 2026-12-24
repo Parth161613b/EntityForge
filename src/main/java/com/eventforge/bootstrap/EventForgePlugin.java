@@ -39,10 +39,14 @@ import com.eventforge.participant.snapshot.PlayerSnapshotCaptureService;
 import com.eventforge.participant.snapshot.PlayerSnapshotSerializer;
 import com.eventforge.participant.snapshot.PlayerSnapshotValidator;
 import com.eventforge.participant.snapshot.PlayerSnapshotManager;
+import com.eventforge.boss.BossConfigLoader;
+import com.eventforge.boss.BossConfigRegistry;
+import com.eventforge.boss.BossConfig;
 import com.eventforge.recovery.RecoveryCoordinator;
 import com.eventforge.recovery.PlayerJoinRecoveryListener;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.List;
 import java.util.logging.Level;
 import java.nio.file.Path;
 
@@ -88,6 +92,8 @@ public class EventForgePlugin extends JavaPlugin {
     private PlayerRestorationService restorationService;
     private PendingRestorationsRepository pendingRestorationsRepository;
     private RecoveryCoordinator recoveryCoordinator;
+    private BossConfigLoader bossConfigLoader;
+    private BossConfigRegistry bossConfigRegistry;
 
     @Override
     public void onEnable() {
@@ -189,6 +195,17 @@ public class EventForgePlugin extends JavaPlugin {
             recoveryCoordinator = new RecoveryCoordinator(
                     pendingRestorationsRepository, restorationService, logger, this);
             logger.info("Recovery coordinator initialized");
+
+            // Initialize boss configuration loader
+            bossConfigLoader = new BossConfigLoader(this);
+            bossConfigRegistry = new BossConfigRegistry();
+            List<BossConfig> bossConfigs = bossConfigLoader.loadAll();
+            for (BossConfig config : bossConfigs) {
+                bossConfigRegistry.register(config);
+            }
+            logger.info("Boss configurations loaded: "
+                    + bossConfigRegistry.enabledCount() + " enabled, "
+                    + bossConfigRegistry.size() + " total");
 
             // Startup recovery scan — reconcile abandoned RESTORING records,
             // then report unresolved recovery records.
@@ -417,5 +434,13 @@ public class EventForgePlugin extends JavaPlugin {
 
     public DatabaseBackupManager getDatabaseBackupManager() {
         return databaseBackupManager;
+    }
+
+    public BossConfigLoader getBossConfigLoader() {
+        return bossConfigLoader;
+    }
+
+    public BossConfigRegistry getBossConfigRegistry() {
+        return bossConfigRegistry;
     }
 }
