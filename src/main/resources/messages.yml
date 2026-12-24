@@ -1,0 +1,80 @@
+# EventForge Messages
+# Supports MiniMessage color formatting
+
+prefix: '&7[&6EventForge&7] '
+
+# Command messages
+command.unknown: '&cUnknown subcommand: &f{subcommand}&c. Use /ef help for available commands.'
+command.no-permission: '&cYou do not have permission to use this command.'
+command.player-only: '&cThis command can only be used by players.'
+command.usage: '&cUsage: &f/ef {usage}'
+
+# Help
+help.header: '&7===== &6EventForge v{version} &7====='
+help.help: '&e/ef help&7 - Show this help message'
+help.version: '&e/ef version&7 - Show plugin version'
+help.reload: '&e/ef reload&7 - Reload configuration (admin only)'
+help.subcommands: '&7Subcommands: &farena, tpa, tp, tpall, create, validate, start, status, cancel, team'
+help.footer: '&7============================'
+
+# Version
+version.title: '&7===== &6EventForge &7====='
+version.version: '&eVersion:&f {version}'
+version.minecraft: '&eMinecraft:&f 26.3'
+version.platform: '&ePlatform:&f Paper'
+version.java: '&eJava:&f {java.version}'
+version.api: '&eAPI Build:&f 26.3.build.49-alpha'
+version.footer: '&7======================='
+
+# Reload
+reload.success: '&aConfiguration reloaded successfully.'
+reload.global-limit: '&7Global session limit: &f{limit}'
+reload.debug-mode: '&7Debug mode: &f{enabled}'
+reload.failure: '&cFailed to reload configuration. Check server logs.'
+
+# Arena messages (placeholder for Phase 2)
+arena.created: '&aArena created: &f{arena}'
+arena.deleted: '&aArena deleted: &f{arena}'
+arena.position-set: '&aPosition {num} set for arena &f{arena}'
+arena.lobby-set: '&aLobby set for arena &f{arena}'
+arena.exit-set: '&aExit set for arena &f{arena}'
+arena.spawn-set: '&aSpawn set for arena &f{arena}'
+arena.team-spawn-set: '&aTeam spawn for &f{team}&a set in arena &f{arena}'
+arena.mob-spawn-set: '&aMob spawn point set: &f{spawnId}&a in arena &f{arena}'
+arena.boss-spawn-set: '&aBoss spawn point set for arena &f{arena}'
+arena.validated: '&aArena &f{arena} &ais valid.'
+arena.info: '&7--- Arena: &f{arena} &7---'
+arena.not-found: '&cArena not found: &f{arena}'
+arena.exists: '&cArena already exists: &f{arena}'
+arena.overlap: '&cArena overlaps with existing arena: &f{other}'
+
+# Teleportation messages
+teleport.self: '&aTeleporting you to arena lobby: &f{arena}'
+teleport.player: '&aTeleporting &f{player}&a to arena &f{arena}'
+teleport.all: '&aTeleporting &f{count}&a players to arena &f{arena}'
+teleport.failed: '&cFailed to teleport to arena: &f{reason}'
+teleport.invalid-world: '&cDestination world not found: &f{world}'
+teleport.unsafe: '&cDestination is unsafe. Teleport cancelled.'
+
+# Event messages
+event.created: '&aEvent created: &f{event}'
+event.started: '&aEvent started: &f{event}'
+event.completed: '&aEvent completed: &f{event}'
+event.cancelled: '&cEvent cancelled: &f{event}'
+event.not-found: '&cEvent not found: &f{event}'
+event.arena-locked: '&cArena is already locked by an active session.'
+
+# Team messages
+team.created: '&aTeam created: &f{team}'
+team.disbanded: '&aTeam disbanded: &f{team}'
+team.player-added: '&aAdded &f{player}&a to team &f{team}'
+team.player-removed: '&aRemoved &f{player}&a from team &f{team}'
+team.not-found: '&cTeam not found: &f{team}'
+team.already-exists: '&cTeam already exists: &f{team}'
+team.already-member: '&cPlayer is already a member of team &f{team}'
+team.not-member: '&cPlayer is not a member of team &f{team}'
+
+# Completion
+completion.solo: 'SOLO | {PlayerName} has Completed {Event_Name}!'
+completion.team: '{TEAM_NAME} | {PlayerName} has Completed {Event_Name}!'
+completion.boss-defeated: '&aBoss defeated: &f{bossName}&a by {PlayerName}'

@@ -1,0 +1,51 @@
+# EventForge Configuration
+# Edit this file to customize plugin behavior
+
+locale: en
+debug-mode: false
+
+# Global concurrent session limit (Peace SMP default: 1)
+global-session-limit: 1
+
+# Disconnect grace period in seconds before a participant is handled
+disconnect-grace-period-seconds: 300
+
+# Multiverse integration
+multiverse-enabled: false
+multiverse-mode: EVENTFORGE
+
+# Arena settings
+arena:
+  default-spawn-radius: 5
+  max-spectators: 20
+  max-volume: 1000000
+  overlap-validation-enabled: true
+
+# Teleport settings
+teleport:
+  tpall-confirmation-threshold: 5
+  confirmation-timeout-seconds: 15
+  respect-exempt-permission: true
+
+# Team settings
+teams:
+  provider: BUILTIN
+  auto-provider-priority:
+    - BUILTIN
+
+# Event settings
+event:
+  countdown-seconds: 10
+  intermission-seconds: 30
+
+# Mob spawning settings
+mobs:
+  max-active-per-session: 50
+  spawn-batch-size: 5
+  spawn-interval-ticks: 20
+
+# Reward and celebration settings
+rewards:
+  fireworks-enabled: true
+  fireworks-rockets-per-burst: 3
+  fireworks-burst-count: 5

@@ -1,0 +1,39 @@
+# Gradle build outputs
+build/
+.gradle/
+out/
+bin/
+META-INF/
+
+# IDE-generated temporary files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.sublime-project
+*.sublime-workspace
+
+# Local databases and temporary database files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+
+# Logs
+*.log
+
+# Runtime-generated files
+*.tmp
+*.temp
+*.bak
+
+# Local secrets and credentials
+*.secret
+*.credentials
+*.env
+
+# OS-generated files
+.DS_Store
+Thumbs.db
