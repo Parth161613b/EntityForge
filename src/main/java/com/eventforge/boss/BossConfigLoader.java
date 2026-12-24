@@ -20,15 +20,23 @@ import java.util.logging.Level;
 
 public class BossConfigLoader {
 
-    private static final String BOSS_DIR_NAME = "Boss";
     private static final int SUPPORTED_SCHEMA_VERSION = 1;
 
     private final JavaPlugin plugin;
     private final EventForgeLogger logger;
     private final Path bossDir;
 
+    /**
+     * The boss configuration directory is always
+     * {@code plugins/EntityForge/Boss/}, regardless of the plugin's
+     * data folder name (which is {@code plugins/EventForge/}).
+     * <p>
+     * We resolve {@code getDataFolder().getParent()} (the {@code plugins/}
+     * directory) and then descend into {@code EntityForge/Boss/}.
+     */
     public BossConfigLoader(JavaPlugin plugin) {
-        this(plugin.getDataFolder().toPath().resolve(BOSS_DIR_NAME),
+        this(plugin.getDataFolder().toPath().getParent()
+                .resolve("EntityForge").resolve("Boss"),
                 new EventForgeLogger(plugin));
     }
 
@@ -39,6 +47,14 @@ public class BossConfigLoader {
         this.plugin = null;
         this.logger = logger;
         this.bossDir = bossDir;
+    }
+
+    /**
+     * Returns the boss directory path used by this loader.
+     * Package-private for test verification.
+     */
+    Path getBossDir() {
+        return bossDir;
     }
 
     public List<BossConfig> loadAll() {

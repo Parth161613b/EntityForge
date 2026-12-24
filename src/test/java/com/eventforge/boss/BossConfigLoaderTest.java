@@ -30,6 +30,63 @@ class BossConfigLoaderTest {
     }
 
     @Test
+    void testBossDirectoryPath() {
+        Path expected = tempDir.resolve("EntityForge").resolve("Boss");
+        BossConfigLoader testLoader = new BossConfigLoader(expected,
+                new EventForgeLogger(java.util.logging.Logger.getGlobal()));
+        assertEquals(expected, testLoader.getBossDir());
+    }
+
+    @Test
+    void testOldEventForgeDirectoryNotLoaded() throws IOException {
+        Path oldBossDir = tempDir.resolve("EventForge").resolve("Boss");
+        Files.createDirectories(oldBossDir);
+        Path oldYaml = oldBossDir.resolve("old_boss.yml");
+        YamlConfiguration c1 = new YamlConfiguration();
+        c1.set("boss-schema-version", 1);
+        c1.set("id", "old_boss");
+        c1.set("display.name", "Old Boss");
+        c1.set("entity.type", "ZOMBIE");
+        c1.set("entity.max-health", 100.0);
+        c1.save(oldYaml.toFile());
+
+        List<BossConfig> configs = loader.loadAll();
+        assertEquals(0, configs.size(),
+                "Old EventForge/Boss directory should not be scanned");
+    }
+
+    @Test
+    void testDuplicateIdsDeterministic() throws IOException {
+        Path bossDir = tempDir.resolve("Boss");
+        Files.createDirectories(bossDir);
+
+        Path yaml1 = bossDir.resolve("boss_1.yml");
+        YamlConfiguration c1 = new YamlConfiguration();
+        c1.set("boss-schema-version", 1);
+        c1.set("id", "duplicate_boss");
+        c1.set("display.name", "Boss One");
+        c1.set("entity.type", "ZOMBIE");
+        c1.set("entity.max-health", 100.0);
+        c1.save(yaml1.toFile());
+
+        Path yaml2 = bossDir.resolve("boss_2.yml");
+        YamlConfiguration c2 = new YamlConfiguration();
+        c2.set("boss-schema-version", 1);
+        c2.set("id", "duplicate_boss");
+        c2.set("display.name", "Boss Two");
+        c2.set("entity.type", "SKELETON");
+        c2.set("entity.max-health", 80.0);
+        c2.save(yaml2.toFile());
+
+        for (int i = 0; i < 10; i++) {
+            List<BossConfig> configs = loader.loadAll();
+            assertEquals(1, configs.size(), "Run " + i + ": expected exactly 1 config");
+            assertEquals("Boss One", configs.get(0).displayName(),
+                    "Run " + i + ": expected Boss One to win (alphabetically first file)");
+        }
+    }
+
+    @Test
     void testValidConfiguration() throws IOException {
         Path bossDir = tempDir.resolve("Boss");
         Files.createDirectories(bossDir);
@@ -117,34 +174,6 @@ class BossConfigLoaderTest {
         List<BossConfig> configs = loader.loadAll();
         assertEquals(1, configs.size());
         assertEquals("valid_boss", configs.get(0).id().value());
-    }
-
-    @Test
-    void testDuplicateIds() throws IOException {
-        Path bossDir = tempDir.resolve("Boss");
-        Files.createDirectories(bossDir);
-
-        Path yaml1 = bossDir.resolve("boss_1.yml");
-        YamlConfiguration c1 = new YamlConfiguration();
-        c1.set("boss-schema-version", 1);
-        c1.set("id", "duplicate_boss");
-        c1.set("display.name", "Boss One");
-        c1.set("entity.type", "ZOMBIE");
-        c1.set("entity.max-health", 100.0);
-        c1.save(yaml1.toFile());
-
-        Path yaml2 = bossDir.resolve("boss_2.yml");
-        YamlConfiguration c2 = new YamlConfiguration();
-        c2.set("boss-schema-version", 1);
-        c2.set("id", "duplicate_boss");
-        c2.set("display.name", "Boss Two");
-        c2.set("entity.type", "SKELETON");
-        c2.set("entity.max-health", 80.0);
-        c2.save(yaml2.toFile());
-
-        List<BossConfig> configs = loader.loadAll();
-        assertEquals(1, configs.size());
-        assertEquals("Boss One", configs.get(0).displayName());
     }
 
     @Test
