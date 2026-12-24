@@ -1,0 +1,111 @@
+name: EventForge
+version: '1.0.0-SNAPSHOT'
+api-version: '26.3'
+main: com.eventforge.bootstrap.EventForgePlugin
+description: Event orchestration plugin for Paper servers
+author: EventForge Team
+website: https://example.com/eventforge
+
+libraries:
+  - "org.xerial:sqlite-jdbc:3.55.0.0"
+
+softdepend:
+  - MythicMobs
+  - Multiverse-Core
+  - Multiverse-Inventories
+
+commands:
+  eventforge:
+    name: eventforge
+    description: Main EventForge command
+    usage: /<command> <subcommand> [args...]
+    permission: eventforge.admin
+    aliases:
+      - ef
+    tab-completer: com.eventforge.command.EventForgeCommand
+
+permissions:
+  eventforge.admin:
+    description: Full access to all EventForge commands
+    default: op
+  eventforge.create:
+    description: Create events
+    default: op
+  eventforge.edit:
+    description: Edit events and arenas
+    default: op
+  eventforge.validate:
+    description: Validate events and arenas
+    default: op
+  eventforge.start:
+    description: Start events
+    default: op
+  eventforge.cancel:
+    description: Cancel sessions
+    default: op
+  eventforge.teleport.self:
+    description: Teleport self to arena lobby
+    default: true
+  eventforge.teleport.others:
+    description: Teleport other players
+    default: op
+  eventforge.teleport.all:
+    description: Teleport all eligible players
+    default: op
+  eventforge.teleport.exempt:
+    description: Exempt from tpall operations
+    default: false
+  eventforge.team.manage:
+    description: Manage teams
+    default: op
+  eventforge.participate:
+    description: Participate in events
+    default: true
+  eventforge.spectate:
+    description: Spectate events
+    default: true
+  eventforge.reload:
+    description: Reload configuration
+    default: op
+  eventforge.debug:
+    description: Debug commands and information
+    default: op
+  eventforge.arena.create:
+    description: Create arenas
+    default: op
+  eventforge.arena.edit:
+    description: Edit arenas
+    default: op
+  eventforge.arena.delete:
+    description: Delete arenas
+    default: op
+  eventforge.arena.info:
+    description: View arena information
+    default: true
+  eventforge.arena.validate:
+    description: Validate arenas
+    default: op
+  eventforge.team.create:
+    description: Create teams
+    default: op
+  eventforge.team.edit:
+    description: Edit team membership
+    default: op
+  eventforge.team.disband:
+    description: Disband teams
+    default: op
+  eventforge.team.list:
+    description: List teams
+    default: true
+  eventforge.team.info:
+    description: View team information
+    default: true
+  eventforge.team.providers:
+    description: List team providers
+    default: op
+  eventforge.team.provider:
+    description: View team provider status
+    default: op
+  eventforge.admin.recovery:
+    description: Recovery administration commands
+    default: op
