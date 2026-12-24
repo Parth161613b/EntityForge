@@ -239,7 +239,7 @@ public class EventForgePlugin extends JavaPlugin {
             logger.info("Core services registered");
 
             // 7. Register commands
-            commandManager = new EventForgeCommand(this, arenaManager, teleportService, teamManager, sessionManager, blueprintManager);
+            commandManager = new EventForgeCommand(this, arenaManager, teleportService, teamManager, sessionManager, blueprintManager, bossConfigLoader, bossConfigRegistry);
             // Register recovery subcommand
             var recoveryCommand = new com.eventforge.command.recovery.RecoveryCommand(
                     commandManager, sessionManager, restorationService, logger, this);

@@ -7,6 +7,9 @@ import com.eventforge.arena.persistence.ArenaSerializer;
 import com.eventforge.arena.service.ArenaRegistry;
 import com.eventforge.arena.service.ArenaWorldResolver;
 import com.eventforge.arena.validation.ArenaValidator;
+import com.eventforge.boss.BossCommand;
+import com.eventforge.boss.BossConfigLoader;
+import com.eventforge.boss.BossConfigRegistry;
 import com.eventforge.command.arena.ArenaCommand;
 import com.eventforge.command.event.EventCommand;
 import com.eventforge.command.event.EventCreateSubCommand;
@@ -47,6 +50,8 @@ public class EventForgeCommand implements CommandExecutor, TabCompleter {
     private final TeamManager teamManager;
     private final SessionManager sessionManager;
     private final EventBlueprintManager blueprintManager;
+    private final BossConfigLoader bossConfigLoader;
+    private final BossConfigRegistry bossConfigRegistry;
     private final java.util.Map<String, SubCommand> subCommands = new java.util.LinkedHashMap<>();
 
     public EventForgeCommand(EventForgePlugin plugin,
@@ -54,7 +59,9 @@ public class EventForgeCommand implements CommandExecutor, TabCompleter {
                              ArenaTeleportService teleportService,
                              TeamManager teamManager,
                              SessionManager sessionManager,
-                             EventBlueprintManager blueprintManager) {
+                             EventBlueprintManager blueprintManager,
+                             BossConfigLoader bossConfigLoader,
+                             BossConfigRegistry bossConfigRegistry) {
         this.plugin = plugin;
         this.logger = plugin.getEventForgeLogger();
         this.arenaManager = arenaManager;
@@ -62,6 +69,8 @@ public class EventForgeCommand implements CommandExecutor, TabCompleter {
         this.teamManager = teamManager;
         this.sessionManager = sessionManager;
         this.blueprintManager = blueprintManager;
+        this.bossConfigLoader = bossConfigLoader;
+        this.bossConfigRegistry = bossConfigRegistry;
         registerSubCommands();
     }
 
@@ -77,6 +86,7 @@ public class EventForgeCommand implements CommandExecutor, TabCompleter {
         subCommands.put("start", new SessionStartSubCommand(this));
         subCommands.put("cancel", new SessionCancelSubCommand(this));
         subCommands.put("status", new SessionStatusSubCommand(this));
+        subCommands.put("boss", new BossCommand(this, bossConfigLoader, bossConfigRegistry, logger));
     }
 
     @Override
