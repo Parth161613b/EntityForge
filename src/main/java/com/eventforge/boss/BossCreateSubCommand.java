@@ -110,33 +110,30 @@ public class BossCreateSubCommand implements BossCommand.BossSubCommand {
                 : null;
         BossConfigWriter writer = new BossConfigWriter(
                 plugin, parent.getLoader().getBossDir());
-        BossConfig config = writer.create(bossId.value());
+        BossConfigCreationResult result = writer.createOperation(bossId.value());
 
-        if (config == null) {
+        if (!result.isSuccess()) {
             sender.sendMessage(ChatColor.RED + "Failed to create boss configuration.");
             sender.sendMessage(ChatColor.YELLOW + "Check server console for details.");
             return;
         }
+
+        BossConfig config = result.config();
 
         // Register in the existing registry
         boolean registered = parent.getRegistry().register(config);
         if (!registered) {
             // Race condition: another thread registered first
             sender.sendMessage(ChatColor.RED + "A boss configuration with this ID already exists.");
-            // Clean up only the file this operation created
-            Path createdFile = writer.getLastCreatedFile();
-            if (createdFile != null) {
-                try {
-                    Files.deleteIfExists(createdFile);
-                } catch (Exception ignored) {
-                    // Best effort cleanup
-                }
-            }
+            // Clean up only the file this exact operation created, verifying ownership
+            result.safeCleanup(logger);
             return;
         }
 
-        sender.sendMessage(ChatColor.GREEN + "Boss configuration '" + bossId.value() + "' created successfully.");
-        sender.sendMessage(ChatColor.YELLOW + "File: plugins/EntityForge/Boss/" + bossId.value() + ".yml");
+        sender.sendMessage(ChatColor.GREEN + "Boss configuration '"
+                + bossId.value() + "' created successfully.");
+        sender.sendMessage(ChatColor.YELLOW + "File: plugins/EntityForge/Boss/"
+                + bossId.value() + ".yml");
     }
 
     @Override

@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -166,28 +167,31 @@ class BossConfigWriterTest {
         assertNotNull(first);
 
         Path file = bossDir.resolve("existing_boss.yml");
-        String originalContent = String.join("\n", Files.readAllLines(file));
+        byte[] originalBytes = Files.readAllBytes(file);
 
         assertNull(writer.create("existing_boss"));
 
-        String afterContent = String.join("\n", Files.readAllLines(file));
-        assertEquals(originalContent, afterContent);
+        byte[] afterBytes = Files.readAllBytes(file);
+        assertArrayEquals(originalBytes, afterBytes);
     }
 
     @Test
     void testExistingYamlNotOverwritten() throws Exception {
         Files.createDirectories(bossDir);
-        Path yamlFile = bossDir.resolve("cross_ext.yml");
+        Path yamlFile = bossDir.resolve("cross_ext.yaml");
         Files.writeString(yamlFile,
             "boss-schema-version: 1\nid: cross_ext\nenabled: true\ndisplay:\n  name: \"test\"\n  show-name: true\n  description: \"desc\"\nentity:\n  type: ZOMBIE\n  max-health: 50.0\n  attributes:\n    attack-damage: 5.0\n    movement-speed: 0.2\n    armor: 2.0\n    armor-toughness: 1.0\n    knockback-resistance: 0.1\n");
 
+        byte[] originalBytes = Files.readAllBytes(yamlFile);
+
         assertNull(writer.create("cross_ext"));
-        assertTrue(Files.exists(yamlFile));
-        assertTrue(String.join("\n", Files.readAllLines(yamlFile)).contains("cross_ext"));
+
+        byte[] afterBytes = Files.readAllBytes(yamlFile);
+        assertArrayEquals(originalBytes, afterBytes);
     }
 
     @Test
-    void testExistingEmptyFilePreserved() throws Exception {
+    void testExistingEmptyYmlPreserved() throws Exception {
         Files.createDirectories(bossDir);
         Path file = bossDir.resolve("empty_file.yml");
         Files.createFile(file);
@@ -198,7 +202,18 @@ class BossConfigWriterTest {
     }
 
     @Test
-    void testExistingMalformedFilePreserved() throws Exception {
+    void testExistingEmptyYamlPreserved() throws Exception {
+        Files.createDirectories(bossDir);
+        Path file = bossDir.resolve("empty_file.yaml");
+        Files.createFile(file);
+
+        assertNull(writer.create("empty_file"));
+        assertTrue(Files.exists(file));
+        assertEquals(0, Files.size(file));
+    }
+
+    @Test
+    void testExistingMalformedYmlPreserved() throws Exception {
         Files.createDirectories(bossDir);
         Path file = bossDir.resolve("malformed.yml");
         Files.writeString(file, "this:is:not:valid:yaml");
@@ -206,6 +221,54 @@ class BossConfigWriterTest {
         assertNull(writer.create("malformed"));
         assertTrue(Files.exists(file));
         assertTrue(String.join("\n", Files.readAllLines(file)).contains("not:valid"));
+    }
+
+    @Test
+    void testExistingMalformedYamlPreserved() throws Exception {
+        Files.createDirectories(bossDir);
+        Path file = bossDir.resolve("malformed.yaml");
+        Files.writeString(file, "this:is:not:valid:yaml");
+
+        assertNull(writer.create("malformed"));
+        assertTrue(Files.exists(file));
+        assertTrue(String.join("\n", Files.readAllLines(file)).contains("not:valid"));
+    }
+
+    @Test
+    void testTargetSymlinkNotOverwritten() throws Exception {
+        if (!Files.isSymbolicLink(bossDir)) {
+            return;
+        }
+        BossConfig first = writer.create("symlink_test");
+        assertNotNull(first);
+        Path target = bossDir.resolve("symlink_test.yml");
+        Path link = bossDir.resolve("symlink_test_link.yml");
+        Files.createSymbolicLink(link, target);
+
+        assertNull(writer.create("symlink_test_link"));
+        assertTrue(Files.isSymbolicLink(link));
+    }
+
+    @Test
+    void testTargetDanglingSymlink() throws Exception {
+        if (!Files.isSymbolicLink(bossDir)) {
+            return;
+        }
+        Path link = bossDir.resolve("dangling.yml");
+        Files.createSymbolicLink(link, bossDir.resolve("nonexistent.yml"));
+
+        assertNull(writer.create("dangling"));
+    }
+
+    @Test
+    void testTargetYamlDanglingSymlink() throws Exception {
+        if (!Files.isSymbolicLink(bossDir)) {
+            return;
+        }
+        Path link = bossDir.resolve("dangling.yaml");
+        Files.createSymbolicLink(link, bossDir.resolve("nonexistent.yaml"));
+
+        assertNull(writer.create("dangling_yaml"));
     }
 
     @Test

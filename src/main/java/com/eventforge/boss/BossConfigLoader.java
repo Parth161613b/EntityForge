@@ -1,10 +1,10 @@
 package com.eventforge.boss;
 
+import com.eventforge.util.EventForgeLogger;
 import org.bukkit.entity.EntityType;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
-import com.eventforge.util.EventForgeLogger;
 
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
@@ -18,12 +18,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.logging.Level;
 
-/**
- * Result of validating a boss configuration YAML.
- * <p>
- * Allows shared validation rules with detailed per-file diagnostics
- * for both startup loading and generated-template validation.
- */
 final class BossConfigValidationResult {
 
     private final BossConfig config;
@@ -34,23 +28,14 @@ final class BossConfigValidationResult {
         this.error = error;
     }
 
-    /**
-     * Returns the validated config, or null if validation failed.
-     */
     public BossConfig config() {
         return config;
     }
 
-    /**
-     * Returns true if validation succeeded.
-     */
     public boolean isValid() {
         return config != null;
     }
 
-    /**
-     * Returns the validation error message, or null if valid.
-     */
     public String error() {
         return error;
     }
@@ -72,33 +57,18 @@ public class BossConfigLoader {
     private final EventForgeLogger logger;
     private final Path bossDir;
 
-    /**
-     * The boss configuration directory is always
-     * {@code plugins/EntityForge/Boss/}, regardless of the plugin's
-     * data folder name (which is {@code plugins/EventForge/}).
-     * <p>
-     * We resolve {@code getDataFolder().getParent()} (the {@code plugins/}
-     * directory) and then descend into {@code EntityForge/Boss/}.
-     */
     public BossConfigLoader(JavaPlugin plugin) {
         this(plugin.getDataFolder().toPath().getParent()
                 .resolve("EntityForge").resolve("Boss"),
                 new EventForgeLogger(plugin));
     }
 
-    /**
-     * Test constructor that accepts the boss directory directly.
-     */
     BossConfigLoader(Path bossDir, EventForgeLogger logger) {
         this.plugin = null;
         this.logger = logger;
         this.bossDir = bossDir;
     }
 
-    /**
-     * Returns the boss directory path used by this loader.
-     * Package-private for test verification.
-     */
     Path getBossDir() {
         return bossDir;
     }
@@ -132,19 +102,22 @@ public class BossConfigLoader {
             try {
                 YamlConfiguration config = YamlConfiguration.loadConfiguration(file.toFile());
                 BossConfigValidationResult result = validateConfig(config, fileName);
-                if (result.isValid()) {
-                    BossConfig bossConfig = result.config();
-                    if (seenIds.contains(bossConfig.id().value())) {
-                        logger.warning(
-                                "[EventForge] Duplicate boss ID: " + bossConfig.id()
-                                        + " in " + fileName + " - skipping"
-                        );
-                        continue;
-                    }
-                    seenIds.add(bossConfig.id().value());
-                    configs.add(bossConfig);
-                    logger.info("[EventForge] Loaded boss config: " + bossConfig.id());
+                if (!result.isValid()) {
+                    logger.warning("[EventForge] Skipping invalid boss configuration '"
+                            + fileName + "': " + result.error());
+                    continue;
                 }
+                BossConfig bossConfig = result.config();
+                if (seenIds.contains(bossConfig.id().value())) {
+                    logger.warning(
+                            "[EventForge] Duplicate boss ID: " + bossConfig.id()
+                                    + " in " + fileName + " - skipping"
+                    );
+                    continue;
+                }
+                seenIds.add(bossConfig.id().value());
+                configs.add(bossConfig);
+                logger.info("[EventForge] Loaded boss config: " + bossConfig.id());
             } catch (Exception ex) {
                 logger.warning("[EventForge] Failed to load boss config from " + fileName
                         + ": " + ex.getMessage());
@@ -285,11 +258,6 @@ public class BossConfigLoader {
                         description, entityType, maxHealth, attributes
                 )
         );
-    }
-
-    private BossConfig parseAndValidate(YamlConfiguration config, String fileName) {
-        BossConfigValidationResult result = validateConfig(config, fileName);
-        return result.isValid() ? result.config() : null;
     }
 
     private static final Set<String> VALID_ATTRIBUTES = Set.of(
