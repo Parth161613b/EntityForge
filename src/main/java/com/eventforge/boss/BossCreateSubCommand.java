@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.nio.file.Path;
+import java.nio.file.Files;
 
 /**
  * Handles /ef boss create <boss_name>.
@@ -92,10 +93,11 @@ public class BossCreateSubCommand implements BossCommand.BossSubCommand {
             return;
         }
 
-        // Check for existing file
+        // Check for existing file (both .yml and .yaml)
         Path targetFile = parent.getLoader().getBossDir().resolve(bossId.value() + ".yml");
-        if (java.nio.file.Files.exists(targetFile)) {
-            sender.sendMessage(ChatColor.RED + "A boss configuration file already exists: " + bossId.value() + ".yml");
+        Path targetYaml = parent.getLoader().getBossDir().resolve(bossId.value() + ".yaml");
+        if (Files.exists(targetFile) || Files.exists(targetYaml)) {
+            sender.sendMessage(ChatColor.RED + "A boss configuration file already exists: " + bossId.value());
             return;
         }
 

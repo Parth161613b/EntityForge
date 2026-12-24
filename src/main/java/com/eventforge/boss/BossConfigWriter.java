@@ -7,7 +7,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.logging.Level;
 
 public class BossConfigWriter {
@@ -23,22 +23,26 @@ public class BossConfigWriter {
         this.bossDir = bossDir;
     }
 
-    public BossConfig create(String bossId) {
-        Path targetFile = bossDir.resolve(bossId + ".yml");
-
-        String yamlContent = generateTemplate(bossId);
-
-        YamlConfiguration config = new YamlConfiguration();
+    public BossConfig create(String rawBossId) {
+        BossId bossId;
         try {
-            config.loadFromString(yamlContent);
-        } catch (Exception ex) {
-            logger.warning("[EventForge] Failed to parse generated boss YAML: " + ex.getMessage());
+            bossId = BossId.of(rawBossId);
+        } catch (IllegalArgumentException ex) {
+            logger.warning("[EventForge] Invalid boss ID: '" + rawBossId + "' - " + ex.getMessage());
             return null;
         }
 
-        BossConfig validated = validateConfig(config, bossId);
-        if (validated == null) {
-            logger.warning("[EventForge] Generated boss config failed validation: " + bossId);
+        String normalizedId = bossId.value();
+
+        Path ymlFile = bossDir.resolve(normalizedId + ".yml");
+        Path yamlFile = bossDir.resolve(normalizedId + ".yaml");
+
+        if (fileExists(ymlFile)) {
+            logger.warning("[EventForge] Boss config already exists: " + ymlFile);
+            return null;
+        }
+        if (fileExists(yamlFile)) {
+            logger.warning("[EventForge] Boss config already exists: " + yamlFile);
             return null;
         }
 
@@ -49,21 +53,26 @@ public class BossConfigWriter {
             return null;
         }
 
-        if (Files.exists(targetFile)) {
-            logger.warning("[EventForge] Boss config already exists: " + targetFile);
-            return null;
-        }
+        String yamlContent = generateTemplate(normalizedId);
 
+        BossConfig validated = null;
         Path tempFile = null;
         try {
-            tempFile = Files.createTempFile(bossDir, bossId + "-", ".tmp");
-            Files.writeString(tempFile, yamlContent);
-            try {
-                Files.move(tempFile, targetFile, StandardCopyOption.ATOMIC_MOVE);
-            } catch (IOException ex) {
-                Files.move(tempFile, targetFile);
+            tempFile = Files.createTempFile(bossDir, normalizedId + "-", ".tmp");
+            Files.writeString(tempFile, yamlContent, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+
+            YamlConfiguration config = YamlConfiguration.loadConfiguration(tempFile.toFile());
+            validated = BossConfigLoader.validateConfig(config, tempFile.getFileName().toString());
+            if (validated == null) {
+                logger.warning("[EventForge] Generated boss config failed validation: " + normalizedId);
+                return null;
             }
+
+            Files.move(tempFile, ymlFile);
             tempFile = null;
+        } catch (java.nio.file.FileAlreadyExistsException ex) {
+            logger.warning("[EventForge] Boss config was created by another operation: " + ymlFile);
+            return null;
         } catch (IOException ex) {
             logger.warning("[EventForge] Failed to write boss config: " + ex.getMessage());
             return null;
@@ -76,8 +85,17 @@ public class BossConfigWriter {
             }
         }
 
-        logger.info("[EventForge] Created boss config: " + targetFile);
+        logger.info("[EventForge] Created boss config: " + ymlFile);
         return validated;
+    }
+
+    private boolean fileExists(Path path) {
+        try {
+            return Files.exists(path);
+        } catch (SecurityException ex) {
+            logger.warning("[EventForge] Security exception checking file existence: " + path);
+            return true;
+        }
     }
 
     private String generateTemplate(String bossId) {
@@ -114,104 +132,5 @@ public class BossConfigWriter {
         sb.append("    armor-toughness: 4.0\n");
         sb.append("    knockback-resistance: 0.5\n");
         return sb.toString();
-    }
-
-    private BossConfig validateConfig(YamlConfiguration config, String expectedBossId) {
-        if (!config.isInt("boss-schema-version")) {
-            return null;
-        }
-        if (config.getInt("boss-schema-version") != 1) {
-            return null;
-        }
-
-        if (!config.isString("id")) {
-            return null;
-        }
-        String id = config.getString("id");
-        if (!id.equals(expectedBossId)) {
-            return null;
-        }
-
-        BossId parsedId;
-        try {
-            parsedId = BossId.of(id);
-        } catch (IllegalArgumentException ex) {
-            return null;
-        }
-
-        if (!config.isConfigurationSection("display")) {
-            return null;
-        }
-        var display = config.getConfigurationSection("display");
-        if (!display.isString("name")) {
-            return null;
-        }
-        String displayName = display.getString("name");
-        boolean showName = display.getBoolean("show-name", true);
-        String description = display.getString("description", "");
-
-        if (!config.isConfigurationSection("entity")) {
-            return null;
-        }
-        var entity = config.getConfigurationSection("entity");
-        if (!entity.isString("type")) {
-            return null;
-        }
-        org.bukkit.entity.EntityType entityType;
-        try {
-            entityType = org.bukkit.entity.EntityType.valueOf(entity.getString("type").toUpperCase(java.util.Locale.ROOT));
-        } catch (IllegalArgumentException ex) {
-            return null;
-        }
-
-        if (!entity.isDouble("max-health") && !entity.isInt("max-health")) {
-            return null;
-        }
-        double maxHealth = entity.getDouble("max-health");
-        if (maxHealth <= 0 || Double.isNaN(maxHealth) || Double.isInfinite(maxHealth)) {
-            return null;
-        }
-
-        var attributes = new java.util.ArrayList<BossAttribute>();
-        if (entity.isConfigurationSection("attributes")) {
-            var attrSection = entity.getConfigurationSection("attributes");
-            for (String key : attrSection.getKeys(false)) {
-                if (!attrSection.isDouble(key) && !attrSection.isInt(key)) {
-                    return null;
-                }
-                double value = attrSection.getDouble(key);
-                if (Double.isNaN(value) || Double.isInfinite(value)) {
-                    return null;
-                }
-                if (!isValidAttribute(key)) {
-                    return null;
-                }
-                if (!isValidAttributeValue(key, value)) {
-                    return null;
-                }
-                attributes.add(new BossAttribute(key, value));
-            }
-        }
-
-        return new BossConfig(1, parsedId, true, displayName, showName,
-                description, entityType, maxHealth, attributes);
-    }
-
-    private boolean isValidAttribute(String name) {
-        return switch (name.toLowerCase(java.util.Locale.ROOT)) {
-            case "attack-damage", "movement-speed", "armor",
-                 "armor-toughness", "knockback-resistance" -> true;
-            default -> false;
-        };
-    }
-
-    private boolean isValidAttributeValue(String name, double value) {
-        String lower = name.toLowerCase(java.util.Locale.ROOT);
-        return switch (lower) {
-            case "attack-damage", "armor", "armor-toughness" -> value >= 0;
-            case "movement-speed" -> value > 0;
-            case "knockback-resistance" -> value >= 0 && value <= 1;
-            default -> true;
-        };
     }
 }

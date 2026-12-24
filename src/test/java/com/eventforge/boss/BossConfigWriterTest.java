@@ -41,11 +41,9 @@ class BossConfigWriterTest {
         assertEquals(100.0, config.maxHealth());
         assertTrue(config.enabled());
 
-        // Verify file exists
         Path file = tempDir.resolve("EntityForge").resolve("Boss").resolve("test_boss.yml");
         assertTrue(Files.exists(file));
 
-        // Verify generated YAML loads successfully
         List<BossConfig> loaded = loader.loadAll();
         assertEquals(1, loaded.size());
         assertEquals("test_boss", loaded.get(0).id().value());
@@ -62,32 +60,19 @@ class BossConfigWriterTest {
 
     @Test
     void testExistingFileNotOverwritten() throws Exception {
-        writer.create("existing_boss");
+        BossConfig first = writer.create("existing_boss");
+        assertNotNull(first);
 
-        // Try to create again - should fail
+        Path file = tempDir.resolve("EntityForge").resolve("Boss").resolve("existing_boss.yml");
+        List<String> originalLines = Files.readAllLines(file);
+        String originalContent = String.join("\n", originalLines);
+
         BossConfig config = writer.create("existing_boss");
         assertNull(config);
 
-        // Original file should be unchanged
-        Path file = tempDir.resolve("EntityForge").resolve("Boss").resolve("existing_boss.yml");
-        List<String> lines = Files.readAllLines(file);
-        boolean hasOriginal = lines.stream().anyMatch(l -> l.contains("Boss One") || l.contains("test_boss"));
-        // File should still exist and contain our original content
-        assertTrue(Files.exists(file));
-    }
-
-    @Test
-    void testDuplicateRegistryIdRejected() throws Exception {
-        // First create via writer
-        writer.create("dup_boss");
-        // Register manually (as BossCreateSubCommand would do)
-        registry.register(loader.loadAll().get(0));
-        BossConfig first = registry.get(BossId.of("dup_boss"));
-        assertNotNull(first);
-
-        // Try to create again via writer - file exists check catches it
-        BossConfig config = writer.create("dup_boss");
-        assertNull(config);
+        List<String> afterLines = Files.readAllLines(file);
+        String afterContent = String.join("\n", afterLines);
+        assertEquals(originalContent, afterContent);
     }
 
     @Test
@@ -101,14 +86,63 @@ class BossConfigWriterTest {
 
     @Test
     void testNoPartialFileAfterFailure() throws Exception {
-        // Create a directory that can't be written to (simulate by using a file as dir)
         Path badDir = tempDir.resolve("bad");
-        Files.createFile(badDir); // Create as file, not directory
+        Files.createFile(badDir);
         BossConfigWriter badWriter = new BossConfigWriter(null, badDir.resolve("Boss"));
         BossConfig config = badWriter.create("fail_boss");
         assertNull(config);
-
-        // No file should have been created
         assertFalse(Files.exists(badDir.resolve("Boss").resolve("fail_boss.yml")));
+    }
+
+    @Test
+    void testEmptyId() throws Exception {
+        BossConfig config = writer.create("");
+        assertNull(config);
+    }
+
+    @Test
+    void testInvalidCharacters() throws Exception {
+        BossConfig config = writer.create("invalid name");
+        assertNull(config);
+    }
+
+    @Test
+    void testPathTraversal() throws Exception {
+        BossConfig config = writer.create("../boss");
+        assertNull(config);
+    }
+
+    @Test
+    void testSlash() throws Exception {
+        BossConfig config = writer.create("boss/name");
+        assertNull(config);
+    }
+
+    @Test
+    void testBackslash() throws Exception {
+        BossConfig config = writer.create("boss\\name");
+        assertNull(config);
+    }
+
+    @Test
+    void testUppercaseNormalization() throws Exception {
+        BossConfig config = writer.create("AncientGuardian");
+        assertNotNull(config);
+        assertEquals("ancientguardian", config.id().value());
+    }
+
+    @Test
+    void testMaxLength() throws Exception {
+        String longId = "a".repeat(32);
+        BossConfig config = writer.create(longId);
+        assertNotNull(config);
+        assertEquals(longId, config.id().value());
+    }
+
+    @Test
+    void testOverLength() throws Exception {
+        String longId = "a".repeat(33);
+        BossConfig config = writer.create(longId);
+        assertNull(config);
     }
 }

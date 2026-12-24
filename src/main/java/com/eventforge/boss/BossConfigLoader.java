@@ -108,39 +108,44 @@ public class BossConfigLoader {
         return configs;
     }
 
-    private BossConfig parseAndValidate(YamlConfiguration config, String fileName) {
-        if (!config.isInt("boss-schema-version")) {
-            logger.warning("[EventForge] Invalid or missing boss-schema-version in " + fileName);
+    static BossConfig validateConfig(YamlConfiguration config, String fileName) {
+        Object schemaVerObj = config.get("boss-schema-version");
+        if (schemaVerObj == null) {
             return null;
         }
-        int schemaVersion = config.getInt("boss-schema-version");
+        int schemaVersion;
+        if (schemaVerObj instanceof Number) {
+            schemaVersion = ((Number) schemaVerObj).intValue();
+        } else if (schemaVerObj instanceof String) {
+            try {
+                schemaVersion = Integer.parseInt((String) schemaVerObj);
+            } catch (NumberFormatException ex) {
+                return null;
+            }
+        } else {
+            return null;
+        }
         if (schemaVersion != SUPPORTED_SCHEMA_VERSION) {
-            logger.warning("[EventForge] Unsupported schema version " + schemaVersion
-                    + " in " + fileName + " (expected " + SUPPORTED_SCHEMA_VERSION + ")");
             return null;
         }
 
         if (!config.isString("id")) {
-            logger.warning("[EventForge] Missing or invalid 'id' in " + fileName);
             return null;
         }
         BossId id;
         try {
             id = BossId.of(config.getString("id"));
         } catch (IllegalArgumentException ex) {
-            logger.warning("[EventForge] Invalid boss ID in " + fileName + ": " + ex.getMessage());
             return null;
         }
 
         boolean enabled = config.getBoolean("enabled", true);
 
         if (!config.isConfigurationSection("display")) {
-            logger.warning("[EventForge] Missing 'display' section in " + fileName);
             return null;
         }
         ConfigurationSection display = config.getConfigurationSection("display");
         if (!display.isString("name")) {
-            logger.warning("[EventForge] Missing 'display.name' in " + fileName);
             return null;
         }
         String displayName = display.getString("name");
@@ -148,30 +153,33 @@ public class BossConfigLoader {
         String description = display.getString("description", "");
 
         if (!config.isConfigurationSection("entity")) {
-            logger.warning("[EventForge] Missing 'entity' section in " + fileName);
             return null;
         }
         ConfigurationSection entity = config.getConfigurationSection("entity");
         if (!entity.isString("type")) {
-            logger.warning("[EventForge] Missing 'entity.type' in " + fileName);
             return null;
         }
         EntityType entityType;
         try {
             entityType = EntityType.valueOf(entity.getString("type").toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException ex) {
-            logger.warning("[EventForge] Invalid entity type '" + entity.getString("type")
-                    + "' in " + fileName);
             return null;
         }
 
-        if (!entity.isDouble("max-health") && !entity.isInt("max-health")) {
-            logger.warning("[EventForge] Missing or invalid 'entity.max-health' in " + fileName);
+        Object maxHealthObj = entity.get("max-health");
+        double maxHealth;
+        if (maxHealthObj instanceof Number) {
+            maxHealth = ((Number) maxHealthObj).doubleValue();
+        } else if (maxHealthObj instanceof String) {
+            try {
+                maxHealth = Double.parseDouble((String) maxHealthObj);
+            } catch (NumberFormatException ex) {
+                return null;
+            }
+        } else {
             return null;
         }
-        double maxHealth = entity.getDouble("max-health");
         if (maxHealth <= 0 || Double.isNaN(maxHealth) || Double.isInfinite(maxHealth)) {
-            logger.warning("[EventForge] Invalid max-health in " + fileName + ": " + maxHealth);
             return null;
         }
 
@@ -179,25 +187,26 @@ public class BossConfigLoader {
         if (entity.isConfigurationSection("attributes")) {
             ConfigurationSection attrSection = entity.getConfigurationSection("attributes");
             for (String key : attrSection.getKeys(false)) {
-                if (!attrSection.isDouble(key) && !attrSection.isInt(key)) {
-                    logger.warning("[EventForge] Invalid attribute value for '" + key
-                            + "' in " + fileName);
+                Object valObj = attrSection.get(key);
+                double value;
+                if (valObj instanceof Number) {
+                    value = ((Number) valObj).doubleValue();
+                } else if (valObj instanceof String) {
+                    try {
+                        value = Double.parseDouble((String) valObj);
+                    } catch (NumberFormatException ex) {
+                        return null;
+                    }
+                } else {
                     return null;
                 }
-                double value = attrSection.getDouble(key);
                 if (Double.isNaN(value) || Double.isInfinite(value)) {
-                    logger.warning("[EventForge] Non-finite attribute value for '" + key
-                            + "' in " + fileName);
                     return null;
                 }
                 if (!isValidAttribute(key)) {
-                    logger.warning("[EventForge] Unsupported attribute '" + key
-                            + "' in " + fileName);
                     return null;
                 }
                 if (!isValidAttributeValue(key, value)) {
-                    logger.warning("[EventForge] Attribute '" + key + "' value out of range: "
-                            + value + " in " + fileName);
                     return null;
                 }
                 attributes.add(new BossAttribute(key, value));
@@ -210,6 +219,10 @@ public class BossConfigLoader {
         );
     }
 
+    private BossConfig parseAndValidate(YamlConfiguration config, String fileName) {
+        return validateConfig(config, fileName);
+    }
+
     private static final Set<String> VALID_ATTRIBUTES = Set.of(
             "attack-damage",
             "movement-speed",
@@ -218,11 +231,11 @@ public class BossConfigLoader {
             "knockback-resistance"
     );
 
-    private boolean isValidAttribute(String name) {
+    private static boolean isValidAttribute(String name) {
         return VALID_ATTRIBUTES.contains(name.toLowerCase(Locale.ROOT));
     }
 
-    private boolean isValidAttributeValue(String name, double value) {
+    private static boolean isValidAttributeValue(String name, double value) {
         String lower = name.toLowerCase(Locale.ROOT);
         return switch (lower) {
             case "attack-damage", "armor", "armor-toughness" -> value >= 0;
