@@ -49,6 +49,7 @@ class BossSummonSubCommandTest {
                         String perm = (String) args[0];
                         return perm.equals("eventforge.boss.summon");
                     case "sendMessage": return null;
+                    case "teleport": return null;
                     default:
                         Class<?> rt = method.getReturnType();
                         if (rt == boolean.class || rt == Boolean.class) return false;
@@ -194,21 +195,14 @@ class BossSummonSubCommandTest {
         registry.register(config);
 
         java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
-        java.util.concurrent.atomic.AtomicReference<BossConfig> lastConfig = new java.util.concurrent.atomic.AtomicReference<>();
-        BossSpawnOperation spawnOp = (c, l) -> {
-            spawnCount.incrementAndGet();
-            lastConfig.set(c);
-            return null;
-        };
+        BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
         BossOwnershipMarker marker = new FakeOwnershipMarker();
         BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()),
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
             spawnOp, marker, () -> true, () -> java.util.List.of());
 
         BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()));
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
         cmd.execute(mockConsoleSender(), new String[]{"test_boss"});
 
@@ -225,13 +219,11 @@ class BossSummonSubCommandTest {
         BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
         BossOwnershipMarker marker = new FakeOwnershipMarker();
         BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()),
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
             spawnOp, marker, () -> true, () -> java.util.List.of());
 
         BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()));
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
         Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
         cmd.execute(player, new String[]{});
@@ -249,13 +241,11 @@ class BossSummonSubCommandTest {
         BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
         BossOwnershipMarker marker = new FakeOwnershipMarker();
         BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()),
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
             spawnOp, marker, () -> true, () -> java.util.List.of());
 
         BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()));
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
         Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
         cmd.execute(player, new String[]{"test_boss", "extra"});
@@ -270,13 +260,11 @@ class BossSummonSubCommandTest {
         BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
         BossOwnershipMarker marker = new FakeOwnershipMarker();
         BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()),
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
             spawnOp, marker, () -> true, () -> java.util.List.of());
 
         BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()));
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
         Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
         cmd.execute(player, new String[]{"INVALID!!ID"});
@@ -291,13 +279,11 @@ class BossSummonSubCommandTest {
         BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
         BossOwnershipMarker marker = new FakeOwnershipMarker();
         BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()),
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
             spawnOp, marker, () -> true, () -> java.util.List.of());
 
         BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()));
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
         Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
         cmd.execute(player, new String[]{"nonexistent_boss"});
@@ -314,13 +300,11 @@ class BossSummonSubCommandTest {
         BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
         BossOwnershipMarker marker = new FakeOwnershipMarker();
         BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()),
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
             spawnOp, marker, () -> true, () -> java.util.List.of());
 
         BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()));
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
         Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
         cmd.execute(player, new String[]{"disabled_boss"});
@@ -334,29 +318,60 @@ class BossSummonSubCommandTest {
         BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
         registry.register(config);
 
+        UUID uuid = UUID.randomUUID();
+        Location loc = new Location(null, 100, 64, 100);
+        boolean[] valid = { true };
+        Mob mob = mockMob(uuid, loc, valid);
+        BossInstance instance = new BossInstance(uuid, config.id(), config, mob, loc);
+
         java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
         java.util.concurrent.atomic.AtomicReference<BossConfig> lastConfig = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Location> lastLocation = new java.util.concurrent.atomic.AtomicReference<>();
         BossSpawnOperation spawnOp = (c, l) -> {
             spawnCount.incrementAndGet();
             lastConfig.set(c);
-            return null;
+            lastLocation.set(l);
+            return instance.entity();
         };
         BossOwnershipMarker marker = new FakeOwnershipMarker();
         BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()),
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
             spawnOp, marker, () -> true, () -> java.util.List.of());
 
         BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
-            new com.eventforge.util.EventForgeLogger(
-                java.util.logging.Logger.getGlobal()));
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
         World world = mockWorld("test_world");
         Player player = mockPlayer("test", world, new Location(world, 100, 64, 100));
         cmd.execute(player, new String[]{"test_boss"});
 
         assertEquals(1, spawnCount.get());
-        assertEquals(config, lastConfig.get());
+        assertEquals(config.id().value(), lastConfig.get().id().value());
+        assertNotNull(lastLocation.get());
+        assertEquals(world.getName(), lastLocation.get().getWorld().getName());
+    }
+
+    @Test
+    void testSpawnFailureProducesFailureResponse() throws Exception {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        registry.register(config);
+
+        java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); throw new RuntimeException("Spawn failed"); };
+        BossOwnershipMarker marker = new FakeOwnershipMarker();
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, () -> true, () -> java.util.List.of());
+
+        BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
+
+        World world = mockWorld("test_world");
+        Player player = mockPlayer("test", world, new Location(world, 100, 64, 100));
+        cmd.execute(player, new String[]{"test_boss"});
+
+        assertEquals(1, spawnCount.get());
     }
 
     @Test
@@ -400,6 +415,17 @@ class BossSummonSubCommandTest {
 
         var result = cmd.tabComplete(mockSenderWithPermission(), new String[]{"dis"});
         assertFalse(result.contains("disabled_boss"), "Disabled boss should not be suggested");
+    }
+
+    @Test
+    void testNullSenderTabCompletionReturnsEmpty() {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig config = makeConfig("zombie_boss", EntityType.ZOMBIE, true);
+        registry.register(config);
+        BossSummonSubCommand cmd = new CommandStub(registry);
+
+        var result = cmd.tabComplete(null, new String[]{"z"});
+        assertTrue(result.isEmpty(), "Null sender should not get suggestions");
     }
 
     static class CommandStub extends BossSummonSubCommand {

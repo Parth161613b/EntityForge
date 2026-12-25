@@ -31,18 +31,20 @@ public final class BossSpawner {
     private final JavaPlugin plugin;
     private final EventForgeLogger logger;
     private final MiniMessage miniMessage;
-    BooleanSupplier serverThreadSupplier;
+    private final BooleanSupplier serverThreadSupplier;
 
     public BossSpawner(JavaPlugin plugin, EventForgeLogger logger) {
         this.plugin = Objects.requireNonNull(plugin, "Plugin cannot be null");
         this.logger = Objects.requireNonNull(logger, "Logger cannot be null");
         this.miniMessage = MiniMessage.miniMessage();
-        // Use a supplier that safely handles null server (e.g., in tests)
+        // Fail-closed: a missing server or an undeterminable thread status
+        // must not permit spawning.
         this.serverThreadSupplier = () -> {
             try {
-                return plugin.getServer() == null || plugin.getServer().isPrimaryThread();
+                return plugin.getServer() != null && plugin.getServer().isPrimaryThread();
             } catch (Exception e) {
-                return true; // assume primary thread if can't determine
+                throw new IllegalStateException(
+                        "Cannot determine server thread status for BossSpawner", e);
             }
         };
     }
@@ -185,9 +187,14 @@ public final class BossSpawner {
     }
 
     private void checkServerThread() {
-        if (!serverThreadSupplier.getAsBoolean()) {
+        try {
+            if (!serverThreadSupplier.getAsBoolean()) {
+                throw new IllegalStateException(
+                        "BossSpawner.spawn() must be called on the server thread");
+            }
+        } catch (Exception e) {
             throw new IllegalStateException(
-                    "BossSpawner.spawn() must be called on the server thread");
+                    "BossSpawner.spawn() thread check failed: " + e.getMessage(), e);
         }
     }
 
