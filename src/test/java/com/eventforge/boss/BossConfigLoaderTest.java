@@ -286,10 +286,40 @@ class BossConfigLoaderTest {
         c.set("boss-schema-version", 1);
         c.set("id", "broken_boss");
         c.set("display.name", "Broken");
+        c.set("entity.max-health", 100.0);  // Creates entity section but no entity.type
         c.save(yaml.toFile());
 
-        List<BossConfig> configs = loader.loadAll();
-        assertEquals(0, configs.size(), "Invalid config should not load");
+        java.util.logging.Logger testLogger = java.util.logging.Logger.getLogger(
+                "test.loader.diagnostic." + System.nanoTime());
+        testLogger.setUseParentHandlers(false);
+        final java.util.List<java.util.logging.LogRecord> captured = new java.util.ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                captured.add(record);
+            }
+            @Override
+            public void flush() {}
+            @Override
+            public void close() {}
+        };
+        testLogger.addHandler(handler);
+
+        try {
+            BossConfigLoader testLoader = new BossConfigLoader(bossDir,
+                    new EventForgeLogger(testLogger));
+            List<BossConfig> configs = testLoader.loadAll();
+            assertEquals(0, configs.size(), "Invalid config should not load");
+
+            boolean warningLogged = captured.stream()
+                .anyMatch(r -> r.getLevel() == java.util.logging.Level.WARNING
+                    && r.getMessage().contains("broken_boss.yml")
+                    && r.getMessage().contains("Missing 'entity.type'"));
+            assertTrue(warningLogged,
+                "Warning should contain filename 'broken_boss.yml' and diagnostic 'Missing entity.type'");
+        } finally {
+            testLogger.removeHandler(handler);
+        }
     }
 
     @Test
@@ -311,8 +341,38 @@ class BossConfigLoaderTest {
         c2.set("display.name", "Bad2");
         c2.save(yaml2.toFile());
 
-        List<BossConfig> configs = loader.loadAll();
-        assertEquals(0, configs.size(), "Both invalid configs should be skipped");
+        java.util.logging.Logger testLogger = java.util.logging.Logger.getLogger(
+                "test.loader.multiple." + System.nanoTime());
+        testLogger.setUseParentHandlers(false);
+        final java.util.List<java.util.logging.LogRecord> captured = new java.util.ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                captured.add(record);
+            }
+            @Override
+            public void flush() {}
+            @Override
+            public void close() {}
+        };
+        testLogger.addHandler(handler);
+
+        try {
+            BossConfigLoader testLoader = new BossConfigLoader(bossDir,
+                    new EventForgeLogger(testLogger));
+            List<BossConfig> configs = testLoader.loadAll();
+            assertEquals(0, configs.size(), "Both invalid configs should be skipped");
+
+            List<String> messages = captured.stream()
+                .map(java.util.logging.LogRecord::getMessage)
+                .collect(java.util.stream.Collectors.toList());
+            assertTrue(messages.stream().anyMatch(m -> m.contains("bad1.yml")),
+                "bad1.yml should produce a warning");
+            assertTrue(messages.stream().anyMatch(m -> m.contains("bad2.yml")),
+                "bad2.yml should produce a warning");
+        } finally {
+            testLogger.removeHandler(handler);
+        }
     }
 
     @Test
@@ -332,11 +392,29 @@ class BossConfigLoaderTest {
         assertEquals(0, configs.size(),
             "Invalid config should never be registered");
 
+        // Verify registry remains empty when no valid configs are loaded
         BossConfigRegistry registry = new BossConfigRegistry();
-        for (BossConfig config : configs) {
-            registry.register(config);
-        }
         assertEquals(0, registry.size(),
-            "Registry should not contain invalid configs");
+            "Registry should start empty");
+
+        // A valid config should still be registerable
+        Path validYaml = bossDir.resolve("valid_register.yml");
+        YamlConfiguration vc = new YamlConfiguration();
+        vc.set("boss-schema-version", 1);
+        vc.set("id", "valid_register");
+        vc.set("display.name", "Valid Register");
+        vc.set("entity.type", "ZOMBIE");
+        vc.set("entity.max-health", 100.0);
+        vc.save(validYaml.toFile());
+
+        List<BossConfig> validConfigs = loader.loadAll();
+        assertEquals(1, validConfigs.size(),
+            "Valid config should load alongside invalid ones");
+
+        BossConfig validConfig = validConfigs.get(0);
+        assertTrue(registry.register(validConfig),
+            "Valid config should be registerable");
+        assertEquals(1, registry.size(),
+            "Registry should contain the valid config");
     }
 }

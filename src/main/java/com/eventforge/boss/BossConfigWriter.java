@@ -5,8 +5,10 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -22,7 +24,7 @@ public class BossConfigWriter {
         this.plugin = plugin;
         this.logger = plugin != null ? new EventForgeLogger(plugin)
                 : new EventForgeLogger(java.util.logging.Logger.getGlobal());
-        this.bossDir = bossDir;
+        this.bossDir = bossDir.toAbsolutePath().normalize();
     }
 
     public BossConfig create(String rawBossId) {
@@ -115,11 +117,10 @@ public class BossConfigWriter {
 
             // Verify target containment: target must remain a direct child
             // of the normalized Boss directory.
-            Path normalizedBossDir = bossDir.toAbsolutePath().normalize();
             Path normalizedTarget = ymlFile.toAbsolutePath().normalize();
-            if (!normalizedTarget.startsWith(normalizedBossDir)
+            if (!normalizedTarget.startsWith(bossDir)
                     || normalizedTarget.getParent() == null
-                    || !normalizedTarget.getParent().equals(normalizedBossDir)) {
+                    || !normalizedTarget.getParent().equals(bossDir)) {
                 logger.warning("[EventForge] Target path escapes Boss directory: "
                         + ymlFile);
                 return new BossConfigCreationResult(null, null, null);
@@ -157,12 +158,39 @@ public class BossConfigWriter {
     }
 
     private boolean isDirectoryHierarchySafe(Path dir) {
-        Path current = dir.toAbsolutePath().normalize();
+        // Inspect from the configured Boss directory upward toward the filesystem root,
+        // using the normalized path. Any inspection failure (permission denied,
+        // security exception, or other IOException) is treated as unsafe: fail closed.
+        Path current = dir;
         while (current != null) {
-            if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)
-                    && Files.isSymbolicLink(current)) {
-                logger.warning("[EventForge] Symbolic link detected in boss directory "
-                        + "hierarchy: " + current);
+            try {
+                BasicFileAttributes attrs = Files.readAttributes(
+                        current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attrs.isSymbolicLink()) {
+                    logger.warning("[EventForge] Symbolic link detected in boss directory "
+                            + "hierarchy: " + current);
+                    return false;
+                }
+                if (attrs.isRegularFile() || attrs.isOther()) {
+                    logger.warning("[EventForge] Non-directory entry in boss directory "
+                            + "hierarchy: " + current);
+                    return false;
+                }
+                // attrs.isDirectory() or missing; missing components are simply missing,
+                // not unsafe.
+            } catch (NoSuchFileException ex) {
+                // Genuinely missing component — not unsafe, continue upward.
+            } catch (AccessDeniedException ex) {
+                logger.warning("[EventForge] Access denied inspecting boss directory "
+                        + "hierarchy: " + current + " - " + ex.getMessage());
+                return false;
+            } catch (SecurityException ex) {
+                logger.warning("[EventForge] Security exception inspecting boss directory "
+                        + "hierarchy: " + current + " - " + ex.getMessage());
+                return false;
+            } catch (IOException ex) {
+                logger.warning("[EventForge] Cannot inspect boss directory hierarchy: "
+                        + current + " - " + ex.getMessage());
                 return false;
             }
             Path parent = current.getParent();
@@ -220,3 +248,7 @@ public class BossConfigWriter {
         return sb.toString();
     }
 }
+
+
+
+
