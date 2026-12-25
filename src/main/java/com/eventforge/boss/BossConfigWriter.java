@@ -105,6 +105,26 @@ public class BossConfigWriter {
             }
             BossConfig validated = validation.config();
 
+            // Final publication-time validation: recheck directory hierarchy
+            // immediately before publishing the file.
+            if (!isDirectoryHierarchySafe(bossDir)) {
+                logger.warning("[EventForge] Boss directory hierarchy became unsafe "
+                        + "during publication: " + bossDir);
+                return new BossConfigCreationResult(null, null, null);
+            }
+
+            // Verify target containment: target must remain a direct child
+            // of the normalized Boss directory.
+            Path normalizedBossDir = bossDir.toAbsolutePath().normalize();
+            Path normalizedTarget = ymlFile.toAbsolutePath().normalize();
+            if (!normalizedTarget.startsWith(normalizedBossDir)
+                    || normalizedTarget.getParent() == null
+                    || !normalizedTarget.getParent().equals(normalizedBossDir)) {
+                logger.warning("[EventForge] Target path escapes Boss directory: "
+                        + ymlFile);
+                return new BossConfigCreationResult(null, null, null);
+            }
+
             Files.move(tempFile, ymlFile);
             tempFile = null;
 

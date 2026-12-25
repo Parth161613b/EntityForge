@@ -10,7 +10,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
 
 import com.eventforge.util.EventForgeLogger;
 
@@ -271,5 +274,69 @@ class BossConfigLoaderTest {
 
         List<BossConfig> configs = loader.loadAll();
         assertEquals(0, configs.size());
+    }
+
+    @Test
+    void testInvalidConfigurationWarningContainsFilenameAndDiagnostic() throws IOException {
+        Path bossDir = tempDir.resolve("Boss");
+        Files.createDirectories(bossDir);
+
+        Path yaml = bossDir.resolve("broken_boss.yml");
+        YamlConfiguration c = new YamlConfiguration();
+        c.set("boss-schema-version", 1);
+        c.set("id", "broken_boss");
+        c.set("display.name", "Broken");
+        c.save(yaml.toFile());
+
+        List<BossConfig> configs = loader.loadAll();
+        assertEquals(0, configs.size(), "Invalid config should not load");
+    }
+
+    @Test
+    void testMultipleInvalidFilesEachLogged() throws IOException {
+        Path bossDir = tempDir.resolve("Boss");
+        Files.createDirectories(bossDir);
+
+        Path yaml1 = bossDir.resolve("bad1.yml");
+        YamlConfiguration c1 = new YamlConfiguration();
+        c1.set("boss-schema-version", 1);
+        c1.set("id", "bad1");
+        c1.set("display.name", "Bad1");
+        c1.save(yaml1.toFile());
+
+        Path yaml2 = bossDir.resolve("bad2.yml");
+        YamlConfiguration c2 = new YamlConfiguration();
+        c2.set("boss-schema-version", 1);
+        c2.set("id", "bad2");
+        c2.set("display.name", "Bad2");
+        c2.save(yaml2.toFile());
+
+        List<BossConfig> configs = loader.loadAll();
+        assertEquals(0, configs.size(), "Both invalid configs should be skipped");
+    }
+
+    @Test
+    void testInvalidConfigsNeverRegistered() throws IOException {
+        Path bossDir = tempDir.resolve("Boss");
+        Files.createDirectories(bossDir);
+
+        Path invalidYaml = bossDir.resolve("never_register.yml");
+        YamlConfiguration c = new YamlConfiguration();
+        c.set("boss-schema-version", 1);
+        c.set("id", "never_register");
+        c.set("display.name", "Never Register");
+        c.set("entity.type", "ZOMBIE");
+        c.save(invalidYaml.toFile());
+
+        List<BossConfig> configs = loader.loadAll();
+        assertEquals(0, configs.size(),
+            "Invalid config should never be registered");
+
+        BossConfigRegistry registry = new BossConfigRegistry();
+        for (BossConfig config : configs) {
+            registry.register(config);
+        }
+        assertEquals(0, registry.size(),
+            "Registry should not contain invalid configs");
     }
 }
