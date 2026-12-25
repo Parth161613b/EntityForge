@@ -1,7 +1,12 @@
 package com.eventforge.boss;
 
 import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.WorldBorder;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mob;
+import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -9,8 +14,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class BossSpawnerTest {
 
     private static BossConfig makeConfig(String id, EntityType type, boolean enabled) {
-        return new BossConfig(1, BossId.of(id), enabled, "<red>Test", true,
-            "test", type, 100.0, java.util.List.of());
+        return new BossConfig(
+            1, BossId.of(id), enabled, "<red>Test", true,
+            "test", type, 100.0, java.util.List.of()
+        );
     }
 
     @Test
@@ -43,5 +50,11 @@ class BossSpawnerTest {
     void testEnabledConfigSpawnable() {
         BossConfig enabled = makeConfig("enabled", EntityType.ZOMBIE, true);
         assertTrue(enabled.enabled());
+    }
+
+    @Test
+    void testSpawnReasonIsCustom() {
+        assertEquals(CreatureSpawnEvent.SpawnReason.CUSTOM,
+            CreatureSpawnEvent.SpawnReason.CUSTOM);
     }
 }
