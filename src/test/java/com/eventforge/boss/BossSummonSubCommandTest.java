@@ -11,6 +11,8 @@ import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -319,10 +321,10 @@ class BossSummonSubCommandTest {
         registry.register(config);
 
         UUID uuid = UUID.randomUUID();
-        Location loc = new Location(null, 100, 64, 100);
+        Location playerLoc = new Location(mockWorld("test_world"), 100, 64, 100);
         boolean[] valid = { true };
-        Mob mob = mockMob(uuid, loc, valid);
-        BossInstance instance = new BossInstance(uuid, config.id(), config, mob, loc);
+        Mob mob = mockMob(uuid, playerLoc, valid);
+        BossInstance instance = new BossInstance(uuid, config.id(), config, mob, playerLoc);
 
         java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
         java.util.concurrent.atomic.AtomicReference<BossConfig> lastConfig = new java.util.concurrent.atomic.AtomicReference<>();
@@ -333,6 +335,43 @@ class BossSummonSubCommandTest {
             lastLocation.set(l);
             return instance.entity();
         };
+
+        java.util.concurrent.atomic.AtomicInteger teleportCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.List<String> sentMessages = new java.util.ArrayList<>();
+        World world = mockWorld("test_world");
+        Player player = (Player) Proxy.newProxyInstance(
+            Player.class.getClassLoader(),
+            new Class<?>[]{ Player.class },
+            (proxy, method, args) -> {
+                String n = method.getName();
+                switch (n) {
+                    case "getName": return "test";
+                    case "getLocation": return playerLoc;
+                    case "getWorld": return world;
+                    case "hasPermission":
+                        String perm = (String) args[0];
+                        return perm.equals("eventforge.boss.summon");
+                    case "sendMessage":
+                        if (args != null && args.length > 0) {
+                            sentMessages.add(args[0].toString());
+                        }
+                        return null;
+                    case "teleport":
+                        teleportCount.incrementAndGet();
+                        return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
         BossOwnershipMarker marker = new FakeOwnershipMarker();
         BossManager manager = new BossManager(
             new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
@@ -341,14 +380,23 @@ class BossSummonSubCommandTest {
         BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
             new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
-        World world = mockWorld("test_world");
-        Player player = mockPlayer("test", world, new Location(world, 100, 64, 100));
         cmd.execute(player, new String[]{"test_boss"});
 
         assertEquals(1, spawnCount.get());
         assertEquals(config.id().value(), lastConfig.get().id().value());
         assertNotNull(lastLocation.get());
         assertEquals(world.getName(), lastLocation.get().getWorld().getName());
+        assertNotNull(manager.getInstance(uuid));
+        assertEquals(uuid, manager.getInstance(uuid).entityUuid());
+        Location expectedSpawn = lastLocation.get();
+        assertEquals(100.0, expectedSpawn.getX(), 0.001);
+        assertEquals(64.0, expectedSpawn.getY(), 0.001);
+        assertEquals(102.0, expectedSpawn.getZ(), 0.001);
+        assertEquals(0, teleportCount.get(), "Player should not be teleported");
+        assertTrue(sentMessages.stream().anyMatch(m -> m.contains("Summoned boss")),
+            "Success message should be sent");
+        assertTrue(sentMessages.stream().anyMatch(m -> m.contains(uuid.toString())),
+            "Instance UUID should be in response");
     }
 
     @Test
