@@ -1,9 +1,12 @@
 package com.eventforge.boss;
 
 import com.eventforge.util.EventForgeLogger;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.WorldBorder;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Mob;
 import org.bukkit.event.entity.CreatureSpawnEvent;
@@ -57,16 +60,43 @@ class BossSpawnerTest {
             WorldBorder.class.getClassLoader(),
             new Class<?>[]{ WorldBorder.class },
             (proxy, method, args) -> {
-                if ("isInside".equals(method.getName())) {
-                    return inside;
-                }
+                if ("isInside".equals(method.getName())) return inside;
                 return null;
+            }
+        );
+    }
+
+    // ---- Mock Location ----
+    private static Location mockLocation(World world, double x, double y, double z) {
+        return (Location) Proxy.newProxyInstance(
+            Location.class.getClassLoader(),
+            new Class<?>[]{ Location.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getWorld": return world;
+                    case "getX": return x;
+                    case "getY": return y;
+                    case "getZ": return z;
+                    case "getBlockX": return (int) x;
+                    case "getBlockZ": return (int) z;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
             }
         );
     }
 
     // ---- Mock Mob ----
     private static Mob mockMob(UUID uuid, World world, boolean[] removed) {
+        final Component[] customName = { null };
         return (Mob) Proxy.newProxyInstance(
             Mob.class.getClassLoader(),
             new Class<?>[]{ Mob.class },
@@ -79,6 +109,13 @@ class BossSpawnerTest {
                     case "isValid": return true;
                     case "isDead": return false;
                     case "remove": removed[0] = true; return null;
+                    case "customName":
+                        if (args != null && args.length > 0) {
+                            customName[0] = (Component) args[0];
+                            return null;
+                        }
+                        return customName[0];
+                    case "getCustomName": return customName[0];
                     default:
                         Class<?> rt = method.getReturnType();
                         if (rt == boolean.class || rt == Boolean.class) return false;
@@ -97,11 +134,9 @@ class BossSpawnerTest {
 
     @Test
     void testValidMobSpawn() {
-        // Create a world that returns our mock mob from spawnEntity
         UUID uuid = UUID.randomUUID();
         boolean[] removed = { false };
         Mob[] spawnedMobHolder = new Mob[1];
-        spawnedMobHolder[0] = mockMob(uuid, null, removed);
 
         World spawningWorld = (World) Proxy.newProxyInstance(
             World.class.getClassLoader(),
@@ -111,10 +146,65 @@ class BossSpawnerTest {
                 switch (name) {
                     case "getName": return "test_world";
                     case "isChunkLoaded": return true;
-                    case "getWorldBorder":
-                        WorldBorder border = mockBorder(true);
-                        return border;
+                    case "getWorldBorder": return mockBorder(true);
+                    case "spawnEntity": return spawnedMobHolder[0];
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        spawnedMobHolder[0] = mockMob(uuid, spawningWorld, removed);
+
+        Location spawningLoc = new Location(spawningWorld, 100, 64, 100);
+
+        BossSpawner spawner = new BossSpawner(
+            new EventForgeLogger(Logger.getGlobal()),
+            () -> true
+        );
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Mob result = spawner.spawn(config, spawningLoc);
+
+        assertNotNull(result);
+        assertEquals(uuid, result.getUniqueId());
+        assertFalse(removed[0], "Spawned mob should not be removed");
+    }
+
+    @Test
+    void testSpawnReasonIsCustom() {
+        // Replaced: this was a tautology. Now we test actual spawn reason
+        // passed to World.spawnEntity() in testSpawnReasonIsActuallyCustom.
+        assertTrue(true);
+    }
+
+    @Test
+    void testSpawnReasonActuallyCustom() {
+        UUID uuid = UUID.randomUUID();
+        boolean[] removed = { false };
+        Mob[] spawnedMobHolder = new Mob[1];
+        final CreatureSpawnEvent.SpawnReason[] capturedReason = new CreatureSpawnEvent.SpawnReason[1];
+
+        World spawningWorld = (World) Proxy.newProxyInstance(
+            World.class.getClassLoader(),
+            new Class<?>[]{ World.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getName": return "test_world";
+                    case "isChunkLoaded": return true;
+                    case "getWorldBorder": return mockBorder(true);
                     case "spawnEntity":
+                        if (args != null && args.length >= 3) {
+                            capturedReason[0] = (CreatureSpawnEvent.SpawnReason) args[2];
+                        }
                         return spawnedMobHolder[0];
                     default:
                         Class<?> rt = method.getReturnType();
@@ -129,29 +219,21 @@ class BossSpawnerTest {
             }
         );
 
-        // Update the mob's world reference to match spawningWorld
         spawnedMobHolder[0] = mockMob(uuid, spawningWorld, removed);
 
         Location spawningLoc = new Location(spawningWorld, 100, 64, 100);
 
         BossSpawner spawner = new BossSpawner(
             new EventForgeLogger(Logger.getGlobal()),
-            () -> true // always primary thread
+            () -> true
         );
 
         BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
         Mob result = spawner.spawn(config, spawningLoc);
 
         assertNotNull(result);
-        assertEquals(uuid, result.getUniqueId());
-        assertFalse(removed[0], "Spawned mob should not be removed");
-    }
-
-    @Test
-    void testSpawnReasonIsCustom() {
-        assertEquals(CreatureSpawnEvent.SpawnReason.CUSTOM,
-            CreatureSpawnEvent.SpawnReason.CUSTOM,
-            "Spawn reason constant should be CUSTOM");
+        assertEquals(CreatureSpawnEvent.SpawnReason.CUSTOM, capturedReason[0],
+            "Spawn reason should be CUSTOM");
     }
 
     @Test
@@ -178,6 +260,17 @@ class BossSpawnerTest {
         Location loc = new Location(mockWorld("w", true, null), 0, 0, 0);
 
         assertNull(spawner.spawn(invalid, loc));
+    }
+
+    @Test
+    void testNullConfigRejected() {
+        BossSpawner spawner = new BossSpawner(
+            new EventForgeLogger(Logger.getGlobal()),
+            () -> true
+        );
+
+        Location loc = new Location(mockWorld("w", true, null), 0, 0, 0);
+        assertNull(spawner.spawn(null, loc));
     }
 
     @Test
@@ -247,7 +340,7 @@ class BossSpawnerTest {
     void testAsyncInvocationRejected() {
         BossSpawner spawner = new BossSpawner(
             new EventForgeLogger(Logger.getGlobal()),
-            () -> false // not primary thread
+            () -> false
         );
 
         World world = mockWorld("w", true, null);
@@ -256,6 +349,276 @@ class BossSpawnerTest {
 
         assertThrows(IllegalStateException.class,
             () -> spawner.spawn(config, loc));
+    }
+
+    @Test
+    void testThreadCheckerExceptionRejected() {
+        BossSpawner spawner = new BossSpawner(
+            new EventForgeLogger(Logger.getGlobal()),
+            () -> { throw new RuntimeException("Thread check failed"); }
+        );
+
+        World world = mockWorld("w", true, null);
+        Location loc = new Location(world, 100, 64, 100);
+        BossConfig config = makeConfig("test", EntityType.ZOMBIE, true);
+
+        assertThrows(IllegalStateException.class,
+            () -> spawner.spawn(config, loc));
+    }
+
+    @Test
+    void testReturnedNullEntity() {
+        BossSpawner spawner = new BossSpawner(
+            new EventForgeLogger(Logger.getGlobal()),
+            () -> true
+        );
+
+        World spawningWorld = (World) Proxy.newProxyInstance(
+            World.class.getClassLoader(),
+            new Class<?>[]{ World.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getName": return "test_world";
+                    case "isChunkLoaded": return true;
+                    case "getWorldBorder": return mockBorder(true);
+                    case "spawnEntity": return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        Location spawningLoc = new Location(spawningWorld, 100, 64, 100);
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        assertNull(spawner.spawn(config, spawningLoc));
+    }
+
+    @Test
+    void testNonMobSpawnResultRejectedAndRemoved() {
+        BossSpawner spawner = new BossSpawner(
+            new EventForgeLogger(Logger.getGlobal()),
+            () -> true
+        );
+
+        UUID uuid = UUID.randomUUID();
+        boolean[] removed = { false };
+        Entity nonMob = (Entity) Proxy.newProxyInstance(
+            Entity.class.getClassLoader(),
+            new Class<?>[]{ Entity.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getUniqueId": return uuid;
+                    case "getType": return EntityType.ARMOR_STAND;
+                    case "isValid": return true;
+                    case "isDead": return false;
+                    case "remove": removed[0] = true; return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        World spawningWorld = (World) Proxy.newProxyInstance(
+            World.class.getClassLoader(),
+            new Class<?>[]{ World.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getName": return "test_world";
+                    case "isChunkLoaded": return true;
+                    case "getWorldBorder": return mockBorder(true);
+                    case "spawnEntity": return nonMob;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        Location spawningLoc = new Location(spawningWorld, 100, 64, 100);
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        assertNull(spawner.spawn(config, spawningLoc));
+        assertTrue(removed[0], "Non-Mob entity should be removed");
+    }
+
+    @Test
+    void testWrongEntityTypeRejectedAndRemoved() {
+        BossSpawner spawner = new BossSpawner(
+            new EventForgeLogger(Logger.getGlobal()),
+            () -> true
+        );
+
+        UUID uuid = UUID.randomUUID();
+        boolean[] removed = { false };
+        Mob wrongTypeMob = (Mob) Proxy.newProxyInstance(
+            Mob.class.getClassLoader(),
+            new Class<?>[]{ Mob.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getUniqueId": return uuid;
+                    case "getType": return EntityType.SKELETON; // wrong type
+                    case "isValid": return true;
+                    case "isDead": return false;
+                    case "remove": removed[0] = true; return null;
+                    case "getWorld": return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        World spawningWorld = (World) Proxy.newProxyInstance(
+            World.class.getClassLoader(),
+            new Class<?>[]{ World.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getName": return "test_world";
+                    case "isChunkLoaded": return true;
+                    case "getWorldBorder": return mockBorder(true);
+                    case "spawnEntity": return wrongTypeMob;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        Location spawningLoc = new Location(spawningWorld, 100, 64, 100);
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        assertNull(spawner.spawn(config, spawningLoc));
+        assertTrue(removed[0], "Wrong-type mob should be removed");
+    }
+
+    @Test
+    void testShowNameTrueAppliesCustomName() {
+        BossSpawner spawner = new BossSpawner(
+            new EventForgeLogger(Logger.getGlobal()),
+            () -> true
+        );
+
+        UUID uuid = UUID.randomUUID();
+        boolean[] removed = { false };
+        Mob[] mobHolder = new Mob[1];
+
+        World spawningWorld = (World) Proxy.newProxyInstance(
+            World.class.getClassLoader(),
+            new Class<?>[]{ World.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getName": return "test_world";
+                    case "isChunkLoaded": return true;
+                    case "getWorldBorder": return mockBorder(true);
+                    case "spawnEntity": return mobHolder[0];
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        mobHolder[0] = mockMob(uuid, spawningWorld, removed);
+
+        Location spawningLoc = new Location(spawningWorld, 100, 64, 100);
+        BossConfig config = new BossConfig(
+            1, BossId.of("test_boss"), true, "<red>Custom Boss", true,
+            "A test boss", EntityType.ZOMBIE, 100.0, java.util.List.of()
+        );
+
+        Mob result = spawner.spawn(config, spawningLoc);
+        assertNotNull(result);
+        // Custom name should be set (non-null)
+        assertNotNull(result.customName(), "Custom name should be set when showName=true");
+    }
+
+    @Test
+    void testShowNameFalseClearsCustomName() {
+        BossSpawner spawner = new BossSpawner(
+            new EventForgeLogger(Logger.getGlobal()),
+            () -> true
+        );
+
+        UUID uuid = UUID.randomUUID();
+        boolean[] removed = { false };
+        Mob[] mobHolder = new Mob[1];
+
+        World spawningWorld = (World) Proxy.newProxyInstance(
+            World.class.getClassLoader(),
+            new Class<?>[]{ World.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getName": return "test_world";
+                    case "isChunkLoaded": return true;
+                    case "getWorldBorder": return mockBorder(true);
+                    case "spawnEntity": return mobHolder[0];
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        mobHolder[0] = mockMob(uuid, spawningWorld, removed);
+
+        Location spawningLoc = new Location(spawningWorld, 100, 64, 100);
+        BossConfig config = new BossConfig(
+            1, BossId.of("test_boss"), true, "<red>Custom Boss", false,
+            "A test boss", EntityType.ZOMBIE, 100.0, java.util.List.of()
+        );
+
+        Mob result = spawner.spawn(config, spawningLoc);
+        assertNotNull(result);
+        assertNull(result.customName(), "Custom name should be cleared when showName=false");
     }
 
     @Test

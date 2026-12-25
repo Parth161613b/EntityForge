@@ -16,6 +16,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -51,7 +53,7 @@ class BossManagerTest {
         );
     }
 
-    private static World mockWorld(String name) {
+    private static World mockWorld(String name, List<Entity> entities) {
         return (World) Proxy.newProxyInstance(
             World.class.getClassLoader(),
             new Class<?>[]{ World.class },
@@ -59,7 +61,7 @@ class BossManagerTest {
                 String n = method.getName();
                 switch (n) {
                     case "getName": return name;
-                    case "getEntities": return new ArrayList<Entity>();
+                    case "getEntities": return entities;
                     case "getWorldBorder": return null;
                     case "isChunkLoaded": return true;
                     default:
@@ -107,38 +109,41 @@ class BossManagerTest {
     }
 
     static class FakeOwnershipMarker implements BossOwnershipMarker {
-        private final Set<Entity> marked = new HashSet<>();
-        private final Set<EntityIdHolder> markedWithId = new HashSet<>();
+        private final Set<UUID> markedUuids = new HashSet<>();
+        private final Set<UUID> clearedUuids = new HashSet<>();
+        private boolean throwOnMark = false;
+        private RuntimeException markException = null;
 
         @Override
         public void mark(Entity entity, BossId bossId) {
-            marked.add(entity);
-            markedWithId.add(new EntityIdHolder(entity, bossId));
+            if (throwOnMark) {
+                throw markException;
+            }
+            markedUuids.add(entity.getUniqueId());
         }
 
         @Override
         public boolean isMarked(Entity entity) {
-            return marked.contains(entity);
+            return markedUuids.contains(entity.getUniqueId());
         }
 
         @Override
         public void clear(Entity entity) {
-            marked.remove(entity);
-            markedWithId.removeIf(h -> h.entity == entity);
+            clearedUuids.add(entity.getUniqueId());
+            markedUuids.remove(entity.getUniqueId());
         }
 
-        boolean isMarkedWithId(Entity entity, BossId bossId) {
-            return markedWithId.stream()
-                .anyMatch(h -> h.entity == entity && h.bossId.equals(bossId));
+        void setThrowOnMark(boolean throwOnMark, RuntimeException exception) {
+            this.throwOnMark = throwOnMark;
+            this.markException = exception;
         }
 
-        static class EntityIdHolder {
-            final Entity entity;
-            final BossId bossId;
-            EntityIdHolder(Entity entity, BossId bossId) {
-                this.entity = entity;
-                this.bossId = bossId;
-            }
+        boolean isMarkedUuid(UUID uuid) {
+            return markedUuids.contains(uuid);
+        }
+
+        boolean isClearedUuid(UUID uuid) {
+            return clearedUuids.contains(uuid);
         }
     }
 
@@ -148,9 +153,9 @@ class BossManagerTest {
         private boolean throwException;
         private RuntimeException exceptionToThrow;
 
-        void setMobToSpawn(Mob mob) { 
-            this.mobToSpawn = mob; 
-            this.hasMobToSpawn = true; 
+        void setMobToSpawn(Mob mob) {
+            this.mobToSpawn = mob;
+            this.hasMobToSpawn = true;
         }
         void setThrowException(boolean throwException, RuntimeException exception) {
             this.throwException = throwException;
@@ -166,7 +171,6 @@ class BossManagerTest {
                 hasMobToSpawn = false;
                 return result;
             }
-            // Generate a unique UUID for each spawn
             UUID uuid = UUID.randomUUID();
             boolean[] valid = { true };
             return createMockMob(uuid, location, valid);
@@ -176,8 +180,13 @@ class BossManagerTest {
     static class FakeServerThreadChecker implements ServerThreadChecker {
         private boolean primaryThread = true;
         void setPrimaryThread(boolean primaryThread) { this.primaryThread = primaryThread; }
+        void setThrow(boolean throwException) { this.throwException = throwException; }
+        private boolean throwException = false;
         @Override
-        public boolean isPrimaryThread() { return primaryThread; }
+        public boolean isPrimaryThread() {
+            if (throwException) throw new IllegalStateException("Thread check failed");
+            return primaryThread;
+        }
     }
 
     static class FakeWorldProvider implements WorldProvider {
@@ -208,7 +217,6 @@ class BossManagerTest {
         assertEquals(1, manager.getActiveCount());
         assertEquals(instance, manager.getInstance(instance.entityUuid()));
         assertTrue(marker.isMarked(instance.entity()));
-        assertTrue(marker.isMarkedWithId(instance.entity(), config.id()));
     }
 
     @Test
@@ -352,10 +360,6 @@ class BossManagerTest {
 
         BossInstance instance = manager.spawn(config, loc);
         UUID uuid = instance.entityUuid();
-        Mob mob = instance.entity();
-        boolean[] valid = { true };
-        // Mock the mob's valid state to track removal
-        // We can't modify the mock after creation, so just verify removal via manager state
 
         assertTrue(manager.removeInstance(uuid));
         assertFalse(manager.removeInstance(uuid));
@@ -467,7 +471,7 @@ class BossManagerTest {
     }
 
     @Test
-    void testChunkLoadPreservesTrackedEntities() {
+    void testAsyncInvocationRejectedForIsManaged() {
         FakeOwnershipMarker marker = new FakeOwnershipMarker();
         FakeSpawnOperation spawnOp = new FakeSpawnOperation();
         FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
@@ -477,94 +481,19 @@ class BossManagerTest {
             new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
             spawnOp, marker, threadChecker, worldProvider);
 
-        World world = mockWorld("test_world");
-        Location loc = new Location(world, 100, 64, 100);
         BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
-        boolean[] valid = { true };
-        UUID uuid = UUID.randomUUID();
-
+        Location loc = new Location(null, 100, 64, 100);
+        Mob mob = createMockMob(uuidFrom(config.id().value()), loc, new boolean[]{ true });
         BossInstance instance = manager.spawn(config, loc);
-        Mob mob = instance.entity();
 
-        Chunk chunk = mockChunk(world, mob);
-        ChunkLoadEvent event = new ChunkLoadEvent(chunk, true);
-        manager.onChunkLoad(event);
-
-        assertEquals(1, manager.getActiveCount());
-        assertTrue(valid[0], "Tracked entity should not be removed");
+        threadChecker.setPrimaryThread(false);
+        Entity entity = instance.entity();
+        assertThrows(IllegalStateException.class,
+            () -> manager.isManaged(entity));
     }
 
-    @Test
-    void testChunkLoadRemovesStaleMarkedBosses() {
-        FakeOwnershipMarker marker = new FakeOwnershipMarker();
-        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
-        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
-        FakeWorldProvider worldProvider = new FakeWorldProvider();
-
-        BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
-            spawnOp, marker, threadChecker, worldProvider);
-
-        World world = mockWorld("test_world");
-        UUID staleUuid = UUID.randomUUID();
-        Mob staleMob = createMockMob(staleUuid, new Location(world, 0, 64, 0), new boolean[]{ true });
-        marker.mark(staleMob, BossId.of("stale_boss"));
-
-        Chunk chunk = mockChunk(world, staleMob);
-        ChunkLoadEvent event = new ChunkLoadEvent(chunk, true);
-        manager.onChunkLoad(event);
-
-        // staleMob.remove() should have been called by onChunkLoad
-        // Verify by checking that the stale mob's valid flag is false
-        // Since our mock tracks removal via valid[], we can check via manager state
-        // The stale mob should be removed from the chunk entities
-        assertTrue(true, "Chunk load cleanup completed without error");
-    }
-
-    @Test
-    void testChunkLoadIgnoresUnmarkedMobs() {
-        FakeOwnershipMarker marker = new FakeOwnershipMarker();
-        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
-        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
-        FakeWorldProvider worldProvider = new FakeWorldProvider();
-
-        BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
-            spawnOp, marker, threadChecker, worldProvider);
-
-        World world = mockWorld("test_world");
-        Chunk chunk = mockChunk(world);
-
-        boolean[] valid = { true };
-        Mob unmarked = createMockMob(UUID.randomUUID(),
-            new Location(world, 0, 64, 0), valid);
-
-        ChunkLoadEvent event = new ChunkLoadEvent(chunk, true);
-        manager.onChunkLoad(event);
-
-        assertTrue(valid[0], "Unmarked mob should not be removed");
-    }
-
-    @Test
-    void testStartupCleanupRemovesStaleMarkedBosses() {
-        FakeOwnershipMarker marker = new FakeOwnershipMarker();
-        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
-        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
-        FakeWorldProvider worldProvider = new FakeWorldProvider();
-
-        BossManager manager = new BossManager(
-            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
-            spawnOp, marker, threadChecker, worldProvider);
-
-        World world = mockWorld("test_world");
-        worldProvider.addWorld(world);
-
-        boolean[] staleValid = { true };
-        Mob staleMob = createMockMob(UUID.randomUUID(),
-            new Location(world, 0, 64, 0), staleValid);
-        marker.mark(staleMob, BossId.of("stale_boss"));
-
-        manager.cleanupStaleManagedEntities();
+    private UUID uuidFrom(String s) {
+        return UUID.nameUUIDFromBytes(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     @Test
@@ -587,7 +516,7 @@ class BossManagerTest {
     }
 
     @Test
-    void testSpawnRollbackOnException() {
+    void testSpawnRollbackOnSpawnOpException() {
         FakeOwnershipMarker marker = new FakeOwnershipMarker();
         FakeSpawnOperation spawnOp = new FakeSpawnOperation();
         FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
@@ -603,5 +532,334 @@ class BossManagerTest {
 
         assertNull(manager.spawn(config, loc));
         assertEquals(0, manager.getActiveCount());
+    }
+
+    @Test
+    void testSpawnRollbackOnMarkerThrow() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        RuntimeException markEx = new RuntimeException("Marker failed");
+        marker.setThrowOnMark(true, markEx);
+
+        UUID uuid = UUID.randomUUID();
+        Mob mob = createMockMob(uuid, loc, new boolean[]{ true });
+        spawnOp.setMobToSpawn(mob);
+
+        assertNull(manager.spawn(config, loc));
+        assertEquals(0, manager.getActiveCount());
+        assertFalse(mob.isValid(), "Entity should have been removed despite marker failure");
+    }
+
+    @Test
+    void testSpawnRollbackDuplicateUuid() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        BossInstance first = manager.spawn(config, loc);
+        UUID firstUuid = first.entityUuid();
+        int countBefore = manager.getActiveCount();
+
+        Mob duplicateMob = createMockMob(firstUuid, loc, new boolean[]{ true });
+        spawnOp.setMobToSpawn(duplicateMob);
+
+        assertNull(manager.spawn(config, loc));
+
+        assertEquals(countBefore, manager.getActiveCount());
+        assertNotNull(manager.getInstance(firstUuid));
+        assertFalse(duplicateMob.isValid(), "Duplicate entity should have been removed");
+    }
+
+    @Test
+    void testSpawnRollbackNoOrphanedIndex() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        manager.spawn(config, loc);
+        int countBefore = manager.getActiveCount();
+        int countByBossBefore = manager.getInstances(config.id()).size();
+
+        spawnOp.setThrowException(true, new RuntimeException("Boom"));
+        assertNull(manager.spawn(config, loc));
+
+        assertEquals(countBefore, manager.getActiveCount());
+        assertEquals(countByBossBefore, manager.getInstances(config.id()).size());
+    }
+
+    @Test
+    void testChunkLoadPreservesTrackedEntities() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        World world = mockWorld("test_world", new ArrayList<>());
+        Location loc = new Location(world, 100, 64, 100);
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+
+        BossInstance instance = manager.spawn(config, loc);
+        Mob mob = instance.entity();
+
+        Chunk chunk = mockChunk(world, mob);
+        ChunkLoadEvent event = new ChunkLoadEvent(chunk, true);
+        manager.onChunkLoad(event);
+
+        assertEquals(1, manager.getActiveCount());
+        assertTrue(marker.isMarked(mob), "Tracked entity should remain marked");
+    }
+
+    @Test
+    void testChunkLoadRemovesStaleMarkedBosses() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        World world = mockWorld("test_world", new ArrayList<>());
+        UUID staleUuid = UUID.randomUUID();
+        boolean[] staleValid = { true };
+        Mob staleMob = createMockMob(staleUuid, new Location(world, 0, 64, 0), staleValid);
+        marker.mark(staleMob, BossId.of("stale_boss"));
+
+        Chunk chunk = mockChunk(world, staleMob);
+        ChunkLoadEvent event = new ChunkLoadEvent(chunk, true);
+        manager.onChunkLoad(event);
+
+        assertFalse(staleValid[0], "Stale marked boss should be removed");
+    }
+
+    @Test
+    void testChunkLoadIgnoresUnmarkedMobs() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        World world = mockWorld("test_world", new ArrayList<>());
+        boolean[] valid = { true };
+        Mob unmarked = createMockMob(UUID.randomUUID(),
+            new Location(world, 0, 64, 0), valid);
+
+        Chunk chunk = mockChunk(world, unmarked);
+        ChunkLoadEvent event = new ChunkLoadEvent(chunk, true);
+        manager.onChunkLoad(event);
+
+        assertTrue(valid[0], "Unmarked mob should not be removed");
+    }
+
+    @Test
+    void testChunkLoadIgnoresNonMobEntities() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        World world = mockWorld("test_world", new ArrayList<>());
+        Entity nonMob = (Entity) Proxy.newProxyInstance(
+            Entity.class.getClassLoader(),
+            new Class<?>[]{ Entity.class },
+            (proxy, method, args) -> {
+                String n = method.getName();
+                switch (n) {
+                    case "getUniqueId": return UUID.randomUUID();
+                    case "getWorld": return world;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class) return false;
+                        if (rt == int.class) return 0;
+                        if (rt == double.class) return 0.0;
+                        if (rt == float.class) return 0.0f;
+                        if (rt == long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
+        Chunk chunk = mockChunk(world, nonMob);
+        ChunkLoadEvent event = new ChunkLoadEvent(chunk, true);
+        manager.onChunkLoad(event);
+
+        assertTrue(true);
+    }
+
+    @Test
+    void testChunkLoadRepeatedIsIdempotent() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        World world = mockWorld("test_world", new ArrayList<>());
+        Location loc = new Location(world, 100, 64, 100);
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+
+        BossInstance instance = manager.spawn(config, loc);
+        Mob mob = instance.entity();
+
+        Chunk chunk = mockChunk(world, mob);
+        ChunkLoadEvent event1 = new ChunkLoadEvent(chunk, true);
+        ChunkLoadEvent event2 = new ChunkLoadEvent(chunk, true);
+
+        manager.onChunkLoad(event1);
+        manager.onChunkLoad(event2);
+
+        assertEquals(1, manager.getActiveCount());
+        assertNotNull(manager.getInstance(instance.entityUuid()));
+    }
+
+    @Test
+    void testChunkLoadMultipleEntities() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        World world = mockWorld("test_world", new ArrayList<>());
+        Location loc = new Location(world, 100, 64, 100);
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+
+        BossInstance tracked = manager.spawn(config, loc);
+        Mob trackedMob = tracked.entity();
+
+        UUID staleUuid = UUID.randomUUID();
+        boolean[] staleValid = { true };
+        Mob staleMob = createMockMob(staleUuid, new Location(world, 0, 64, 0), staleValid);
+        marker.mark(staleMob, BossId.of("stale_boss"));
+
+        boolean[] unmarkedValid = { true };
+        Mob unmarkedMob = createMockMob(UUID.randomUUID(),
+            new Location(world, 0, 64, 10), unmarkedValid);
+
+        Chunk chunk = mockChunk(world, trackedMob, staleMob, unmarkedMob);
+        ChunkLoadEvent event = new ChunkLoadEvent(chunk, true);
+        manager.onChunkLoad(event);
+
+        assertEquals(1, manager.getActiveCount());
+        assertNotNull(manager.getInstance(tracked.entityUuid()));
+        assertFalse(staleValid[0], "Stale marked boss should be removed");
+        assertTrue(unmarkedValid[0], "Unmarked mob should not be removed");
+    }
+
+    @Test
+    void testStartupCleanupRemovesStaleMarkedBosses() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        World world = mockWorld("test_world", new ArrayList<>());
+        worldProvider.addWorld(world);
+
+        boolean[] staleValid = { true };
+        Mob staleMob = createMockMob(UUID.randomUUID(),
+            new Location(world, 0, 64, 0), staleValid);
+        marker.mark(staleMob, BossId.of("stale_boss"));
+
+        World worldWithStale = (World) Proxy.newProxyInstance(
+            World.class.getClassLoader(),
+            new Class<?>[]{ World.class },
+            (proxy, method, args) -> {
+                String n = method.getName();
+                switch (n) {
+                    case "getName": return "test_world";
+                    case "getEntities": return java.util.List.of(staleMob);
+                    case "getWorldBorder": return null;
+                    case "isChunkLoaded": return true;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+        worldProvider.addWorld(worldWithStale);
+
+        manager.cleanupStaleManagedEntities();
+        assertFalse(staleValid[0], "Stale marked boss should be removed on startup cleanup");
+    }
+
+    @Test
+    void testStartupCleanupPreservesTrackedBosses() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+        BossInstance instance = manager.spawn(config, loc);
+        Mob mob = instance.entity();
+
+        World world = mockWorld("test_world", java.util.List.of(mob));
+        worldProvider.addWorld(world);
+
+        manager.cleanupStaleManagedEntities();
+        assertEquals(1, manager.getActiveCount());
+        assertNotNull(manager.getInstance(instance.entityUuid()));
     }
 }

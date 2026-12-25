@@ -133,7 +133,7 @@ public class BossSummonSubCommand implements SubCommand {
 
     @Override
     public @NotNull List<String> tabComplete(CommandSender sender, String[] args) {
-        if (sender != null && !sender.hasPermission(getPermission())) {
+        if (sender == null || !sender.hasPermission(getPermission())) {
             return Collections.emptyList();
         }
         if (args.length != 1) {
