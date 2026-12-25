@@ -112,3 +112,6 @@ permissions:
   eventforge.boss.admin:
     description: Boss administration commands
     default: op
+  eventforge.boss.summon:
+    description: Summon a boss at player location
+    default: op

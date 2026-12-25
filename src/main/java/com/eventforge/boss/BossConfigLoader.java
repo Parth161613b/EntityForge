@@ -193,6 +193,14 @@ public class BossConfigLoader {
             );
         }
 
+        // Validate that the entity type is a suitable boss type
+        if (!BossEntityTypeValidator.isValidBossType(entityType)) {
+            return BossConfigValidationResult.invalid(
+                    "Entity type '" + entityType + "' is not a valid boss type in " + fileName
+                            + " (must be a living, spawnable Mob)"
+            );
+        }
+
         Object maxHealthObj = entity.get("max-health");
         double maxHealth;
         if (maxHealthObj instanceof Number) {
