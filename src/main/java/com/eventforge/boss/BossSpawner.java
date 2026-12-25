@@ -1,0 +1,151 @@
+package com.eventforge.boss;
+
+import com.eventforge.util.EventForgeLogger;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.WorldBorder;
+import org.bukkit.entity.EntityType;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mob;
+import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.Objects;
+import java.util.logging.Level;
+
+/**
+ * Spawns a validated boss definition into a specified world location.
+ * <p>
+ * Performs pre-spawn validation, spawns using
+ * {@link CreatureSpawnEvent.SpawnReason#CUSTOM}, verifies the result,
+ * applies display name and visibility, and cleans up on failure.
+ * <p>
+ * This phase does NOT apply max-health, attributes, equipment, or other
+ * boss-specific modifications. Those belong to subsequent development work.
+ */
+public final class BossSpawner {
+
+    private final JavaPlugin plugin;
+    private final EventForgeLogger logger;
+    private final MiniMessage miniMessage;
+
+    public BossSpawner(JavaPlugin plugin, EventForgeLogger logger) {
+        this.plugin = Objects.requireNonNull(plugin, "Plugin cannot be null");
+        this.logger = Objects.requireNonNull(logger, "Logger cannot be null");
+        this.miniMessage = MiniMessage.miniMessage();
+    }
+
+    public Mob spawn(BossConfig config, Location location) {
+        if (config == null) {
+            logger.warning("[EventForge] BossSpawner: config is null");
+            return null;
+        }
+        if (!config.enabled()) {
+            logger.warning("[EventForge] BossSpawner: boss '" + config.id()
+                    + "' is disabled, cannot spawn");
+            return null;
+        }
+
+        EntityType entityType = config.entityType();
+        if (!BossEntityTypeValidator.isValidBossType(entityType)) {
+            logger.warning("[EventForge] BossSpawner: entity type '"
+                    + entityType + "' is not a valid boss type for '"
+                    + config.id() + "'");
+            return null;
+        }
+
+        if (location == null) {
+            logger.warning("[EventForge] BossSpawner: location is null");
+            return null;
+        }
+        World world = location.getWorld();
+        if (world == null) {
+            logger.warning("[EventForge] BossSpawner: location world is null");
+            return null;
+        }
+        double x = location.getX();
+        double y = location.getY();
+        double z = location.getZ();
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            logger.warning("[EventForge] BossSpawner: non-finite coordinates "
+                    + "(" + x + ", " + y + ", " + z + ")");
+            return null;
+        }
+        if (!world.isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4)) {
+            logger.warning("[EventForge] BossSpawner: chunk not loaded at "
+                    + location.getBlockX() + ", " + location.getBlockZ());
+            return null;
+        }
+
+        WorldBorder border = world.getWorldBorder();
+        if (border != null && !border.isInside(location)) {
+            logger.warning("[EventForge] BossSpawner: location outside world border");
+            return null;
+        }
+
+        try {
+            LivingEntity spawned = (LivingEntity) world.spawnEntity(location, entityType,
+                    CreatureSpawnEvent.SpawnReason.CUSTOM);
+
+            if (spawned == null) {
+                logger.warning("[EventForge] BossSpawner: spawn returned null entity "
+                        + "for '" + config.id() + "'");
+                return null;
+            }
+
+            if (!(spawned instanceof Mob)) {
+                logger.warning("[EventForge] BossSpawner: spawned entity is not a Mob: "
+                        + spawned.getType());
+                spawned.remove();
+                return null;
+            }
+
+            Mob mob = (Mob) spawned;
+
+            if (mob.getType() != entityType) {
+                logger.warning("[EventForge] BossSpawner: spawned type '"
+                        + mob.getType() + "' does not match configured '"
+                        + entityType + "'");
+                mob.remove();
+                return null;
+            }
+
+            if (mob.getWorld() != world) {
+                logger.warning("[EventForge] BossSpawner: spawned entity in wrong world");
+                mob.remove();
+                return null;
+            }
+
+            applyDisplayName(mob, config);
+
+            logger.info("[EventForge] Spawned boss '" + config.id()
+                    + "' as " + entityType + " at " + location.toString()
+                    + " (UUID: " + mob.getUniqueId() + ")");
+            return mob;
+
+        } catch (Exception ex) {
+            logger.log(Level.SEVERE, "[EventForge] BossSpawner: failed to spawn boss '"
+                    + config.id() + "'", ex);
+            return null;
+        }
+    }
+
+    private void applyDisplayName(Mob mob, BossConfig config) {
+        String displayName = config.displayName();
+        boolean showName = config.isShowName();
+
+        try {
+            if (showName && displayName != null && !displayName.isEmpty()) {
+                Component component = miniMessage.deserialize(displayName);
+                mob.customName(component);
+            } else {
+                mob.customName(null);
+            }
+        } catch (Exception ex) {
+            logger.warning("[EventForge] Failed to apply display name to boss '"
+                    + config.id() + "': " + ex.getMessage());
+        }
+    }
+}

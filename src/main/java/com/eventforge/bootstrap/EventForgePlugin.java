@@ -42,6 +42,9 @@ import com.eventforge.participant.snapshot.PlayerSnapshotManager;
 import com.eventforge.boss.BossConfigLoader;
 import com.eventforge.boss.BossConfigRegistry;
 import com.eventforge.boss.BossConfig;
+import com.eventforge.boss.BossSpawner;
+import com.eventforge.boss.BossManager;
+import com.eventforge.boss.BossSummonSubCommand;
 import com.eventforge.recovery.RecoveryCoordinator;
 import com.eventforge.recovery.PlayerJoinRecoveryListener;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -94,6 +97,8 @@ public class EventForgePlugin extends JavaPlugin {
     private RecoveryCoordinator recoveryCoordinator;
     private BossConfigLoader bossConfigLoader;
     private BossConfigRegistry bossConfigRegistry;
+    private BossSpawner bossSpawner;
+    private BossManager bossManager;
 
     @Override
     public void onEnable() {
@@ -207,6 +212,15 @@ public class EventForgePlugin extends JavaPlugin {
                     + bossConfigRegistry.enabledCount() + " enabled, "
                     + bossConfigRegistry.size() + " total");
 
+            // Initialize boss spawner and manager
+            bossSpawner = new BossSpawner(this, logger);
+            bossManager = new BossManager(this, logger, bossSpawner);
+            getServer().getPluginManager().registerEvents(bossManager, this);
+            logger.info("Boss spawner and manager initialized");
+
+            // Clean up stale managed entities from previous runs
+            bossManager.cleanupStaleManagedEntities();
+
             // Startup recovery scan — reconcile abandoned RESTORING records,
             // then report unresolved recovery records.
             getServer().getScheduler().runTaskAsynchronously(this, () -> {
@@ -244,6 +258,10 @@ public class EventForgePlugin extends JavaPlugin {
             var recoveryCommand = new com.eventforge.command.recovery.RecoveryCommand(
                     commandManager, sessionManager, restorationService, logger, this);
             commandManager.getSubCommands().put("recovery", recoveryCommand);
+            // Register summon root subcommand
+            var summonCommand = new BossSummonSubCommand(
+                    this, bossConfigRegistry, bossManager, logger);
+            commandManager.getSubCommands().put("summon", summonCommand);
             getCommand("eventforge").setExecutor(commandManager);
             getCommand("eventforge").setTabCompleter(commandManager);
             logger.info("Commands registered (/eventforge, /ef)");
@@ -268,6 +286,12 @@ public class EventForgePlugin extends JavaPlugin {
         if (recoveryCoordinator != null) {
             recoveryCoordinator.close();
             logger.info("Recovery coordinator shut down");
+        }
+
+        // Shutdown boss manager
+        if (bossManager != null) {
+            bossManager.close();
+            logger.info("Boss manager shut down");
         }
 
         // Shutdown all services in reverse order
@@ -442,5 +466,13 @@ public class EventForgePlugin extends JavaPlugin {
 
     public BossConfigRegistry getBossConfigRegistry() {
         return bossConfigRegistry;
+    }
+
+    public BossSpawner getBossSpawner() {
+        return bossSpawner;
+    }
+
+    public BossManager getBossManager() {
+        return bossManager;
     }
 }
