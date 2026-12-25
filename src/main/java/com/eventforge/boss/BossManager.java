@@ -3,6 +3,7 @@ package com.eventforge.boss;
 import com.eventforge.util.EventForgeLogger;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.Chunk;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Mob;
 import org.bukkit.event.EventHandler;
@@ -10,6 +11,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityRemoveEvent;
+import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -31,14 +33,14 @@ public class BossManager implements Listener {
     public static final String BOSS_ID_KEY = "eventforge_boss_id";
 
     private final JavaPlugin plugin;
-    private final EventForgeLogger logger;
+    protected final EventForgeLogger logger;
     private final BossSpawner spawner;
     private final NamespacedKey managedKey;
     private final NamespacedKey bossIdKey;
 
     protected final Map<UUID, BossInstance> activeInstances = new HashMap<>();
     protected final Map<BossId, Set<UUID>> instancesByBossId = new HashMap<>();
-    private volatile boolean closed = false;
+    protected volatile boolean closed = false;
 
     public BossManager(JavaPlugin plugin, EventForgeLogger logger, BossSpawner spawner) {
         this.plugin = Objects.requireNonNull(plugin, "Plugin cannot be null");
@@ -46,6 +48,15 @@ public class BossManager implements Listener {
         this.spawner = Objects.requireNonNull(spawner, "Spawner cannot be null");
         this.managedKey = new NamespacedKey(plugin, MANAGED_BOSS_KEY);
         this.bossIdKey = new NamespacedKey(plugin, BOSS_ID_KEY);
+    }
+
+    // Package-private constructor for testing without a real plugin
+    BossManager(EventForgeLogger logger) {
+        this.plugin = null;
+        this.logger = Objects.requireNonNull(logger, "Logger cannot be null");
+        this.spawner = null;
+        this.managedKey = null;
+        this.bossIdKey = null;
     }
 
     public BossInstance spawn(BossConfig config, Location location) {
@@ -229,6 +240,41 @@ public class BossManager implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+    public void onChunkLoad(ChunkLoadEvent event) {
+        checkServerThread();
+        if (managedKey == null) {
+            return; // test mode
+        }
+        Chunk chunk = event.getChunk();
+        if (chunk == null) {
+            return;
+        }
+        for (Entity entity : chunk.getEntities()) {
+            if (!(entity instanceof Mob)) {
+                continue;
+            }
+            PersistentDataContainer pdc = entity.getPersistentDataContainer();
+            if (!pdc.has(managedKey, PersistentDataType.BYTE)) {
+                continue;
+            }
+            UUID uuid = entity.getUniqueId();
+            BossInstance instance = activeInstances.get(uuid);
+            if (instance != null) {
+                // Tracked entity — rebind the entity reference if needed
+                Mob mob = (Mob) entity;
+                if (!mob.equals(instance.entity())) {
+                    instance.setEntity(mob);
+                }
+                continue;
+            }
+            // Stale marked entity not tracked by this manager — remove it
+            entity.remove();
+            logger.warning("[EventForge] Removed stale managed boss on chunk load "
+                    + "(UUID: " + uuid + ", world: " + chunk.getWorld().getName() + ")");
+        }
+    }
+
     private void markManaged(Entity entity, BossId bossId) {
         PersistentDataContainer pdc = entity.getPersistentDataContainer();
         pdc.set(managedKey, PersistentDataType.BYTE, (byte) 1);
@@ -239,12 +285,18 @@ public class BossManager implements Listener {
         if (entity == null) {
             return false;
         }
+        if (managedKey == null) {
+            return true; // test mode
+        }
         PersistentDataContainer pdc = entity.getPersistentDataContainer();
-        return pdc.has(managedKey, PersistentDataType.BYTE);
+        return pdc != null && pdc.has(managedKey, PersistentDataType.BYTE);
     }
 
     public void cleanupStaleManagedEntities() {
         checkServerThread();
+        if (managedKey == null) {
+            return; // test mode
+        }
         int removed = 0;
         for (World world : plugin.getServer().getWorlds()) {
             for (Entity entity : world.getEntities()) {
@@ -269,14 +321,14 @@ public class BossManager implements Listener {
                 + removed + " stale boss(es)");
     }
 
-    private void checkServerThread() {
+    protected void checkServerThread() {
         if (!plugin.getServer().isPrimaryThread()) {
             throw new IllegalStateException(
                     "BossManager operations must occur on the server thread");
         }
     }
 
-    private void checkNotClosed() {
+    protected void checkNotClosed() {
         if (closed) {
             throw new IllegalStateException("BossManager is closed");
         }

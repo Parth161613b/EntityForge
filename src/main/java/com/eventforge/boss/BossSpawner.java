@@ -37,7 +37,18 @@ public final class BossSpawner {
         this.miniMessage = MiniMessage.miniMessage();
     }
 
+    /**
+     * Spawns a boss definition at the given location.
+     * <p>
+     * All operations must occur on the server thread. Asynchronous callers
+     * are rejected before any Bukkit world/entity API is touched.
+     *
+     * @param config  the boss configuration (must be enabled and valid)
+     * @param location the spawn location (chunk must be loaded, inside border)
+     * @return the spawned Mob, or null if spawning failed
+     */
     public Mob spawn(BossConfig config, Location location) {
+        checkServerThread();
         if (config == null) {
             logger.warning("[EventForge] BossSpawner: config is null");
             return null;
@@ -85,6 +96,7 @@ public final class BossSpawner {
             return null;
         }
 
+        Mob spawnedMob = null;
         try {
             LivingEntity spawned = (LivingEntity) world.spawnEntity(location, entityType,
                     CreatureSpawnEvent.SpawnReason.CUSTOM);
@@ -102,33 +114,59 @@ public final class BossSpawner {
                 return null;
             }
 
-            Mob mob = (Mob) spawned;
+            spawnedMob = (Mob) spawned;
 
-            if (mob.getType() != entityType) {
+            if (spawnedMob.getType() != entityType) {
                 logger.warning("[EventForge] BossSpawner: spawned type '"
-                        + mob.getType() + "' does not match configured '"
+                        + spawnedMob.getType() + "' does not match configured '"
                         + entityType + "'");
-                mob.remove();
+                spawnedMob.remove();
+                spawnedMob = null;
                 return null;
             }
 
-            if (mob.getWorld() != world) {
+            if (spawnedMob.getWorld() != world) {
                 logger.warning("[EventForge] BossSpawner: spawned entity in wrong world");
-                mob.remove();
+                spawnedMob.remove();
+                spawnedMob = null;
                 return null;
             }
 
-            applyDisplayName(mob, config);
+            if (!spawnedMob.isValid()) {
+                logger.warning("[EventForge] BossSpawner: spawned entity is not valid");
+                spawnedMob.remove();
+                spawnedMob = null;
+                return null;
+            }
+
+            if (spawnedMob.isDead()) {
+                logger.warning("[EventForge] BossSpawner: spawned entity is dead");
+                spawnedMob.remove();
+                spawnedMob = null;
+                return null;
+            }
+
+            applyDisplayName(spawnedMob, config);
 
             logger.info("[EventForge] Spawned boss '" + config.id()
                     + "' as " + entityType + " at " + location.toString()
-                    + " (UUID: " + mob.getUniqueId() + ")");
-            return mob;
+                    + " (UUID: " + spawnedMob.getUniqueId() + ")");
+            return spawnedMob;
 
         } catch (Exception ex) {
             logger.log(Level.SEVERE, "[EventForge] BossSpawner: failed to spawn boss '"
                     + config.id() + "'", ex);
+            if (spawnedMob != null && spawnedMob.isValid()) {
+                spawnedMob.remove();
+            }
             return null;
+        }
+    }
+
+    private void checkServerThread() {
+        if (!plugin.getServer().isPrimaryThread()) {
+            throw new IllegalStateException(
+                    "BossSpawner.spawn() must be called on the server thread");
         }
     }
 

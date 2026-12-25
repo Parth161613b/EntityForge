@@ -19,7 +19,6 @@ commands:
     name: eventforge
     description: Main EventForge command
     usage: /<command> <subcommand> [args...]
-    permission: eventforge.admin
     aliases:
       - ef
     tab-completer: com.eventforge.command.EventForgeCommand
