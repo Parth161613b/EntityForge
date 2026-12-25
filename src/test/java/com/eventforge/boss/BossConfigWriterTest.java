@@ -10,8 +10,11 @@ import org.junit.jupiter.api.io.TempDir;
 import com.eventforge.util.EventForgeLogger;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -39,17 +42,35 @@ class BossConfigWriterTest {
         writer = new BossConfigWriter(null, bossDir);
     }
 
-    // Helper: attempt symlink creation, assume aborted if unsupported
-    private Path assumeSymlink(Path link, Path target) {
+    // Helper: attempt symlink creation, assume aborted if genuinely unsupported.
+    // Unexpected filesystem errors propagate as failures rather than being skipped.
+    private Path assumeSymlink(Path link, Path target) throws IOException {
         try {
             Files.createSymbolicLink(link, target);
             return link;
         } catch (UnsupportedOperationException ex) {
-            Assumptions.abort("Symbolic links not supported: " + ex.getMessage());
+            Assumptions.abort("Symbolic links not supported by filesystem: "
+                    + ex.getMessage());
             return null;
+        } catch (java.nio.file.AccessDeniedException ex) {
+            Assumptions.abort("Symbolic link creation denied by OS permissions: "
+                    + ex.getMessage());
+            return null;
+        } catch (SecurityException ex) {
+            Assumptions.abort("Symbolic link creation blocked by security manager: "
+                    + ex.getMessage());
+            return null;
+        } catch (NoSuchFileException ex) {
+            // Parent directory missing — setup error, fail the test
+            throw ex;
+        } catch (FileAlreadyExistsException ex) {
+            // Link already exists — setup error, fail the test
+            throw ex;
         } catch (IOException ex) {
-            // On Windows, symbolic link creation may require privileges
-            Assumptions.abort("Cannot create symbolic link: " + ex.getMessage());
+            // Other IO failures (e.g., Windows privilege restriction) are
+            // environmental restrictions — abort the test.
+            Assumptions.abort("Symbolic link creation denied by environment: "
+                    + ex.getMessage());
             return null;
         }
     }
@@ -311,13 +332,13 @@ class BossConfigWriterTest {
 
     @Test
     void testExistingYmlSymlinkNotOverwritten() throws Exception {
+        Files.createDirectories(bossDir);
         Path createdLink = assumeSymlink(
             bossDir.resolve("target_link.yml"),
             bossDir.resolve("target_link_target.yml")
         );
         if (createdLink == null) return;
 
-        Files.createDirectories(bossDir);
         Path target = bossDir.resolve("target_link_target.yml");
         Files.writeString(target, "boss-schema-version: 1\nid: target_link_target\nenabled: true\ndisplay:\n  name: \"test\"\n  show-name: true\n  description: \"desc\"\nentity:\n  type: ZOMBIE\n  max-health: 50.0\n  attributes:\n    attack-damage: 5.0\n    movement-speed: 0.2\n    armor: 2.0\n    armor-toughness: 1.0\n    knockback-resistance: 0.1\n");
 
@@ -330,13 +351,13 @@ class BossConfigWriterTest {
 
     @Test
     void testExistingYamlSymlinkNotOverwritten() throws Exception {
+        Files.createDirectories(bossDir);
         Path createdLink = assumeSymlink(
             bossDir.resolve("target_link.yaml"),
             bossDir.resolve("target_link_target.yaml")
         );
         if (createdLink == null) return;
 
-        Files.createDirectories(bossDir);
         Path target = bossDir.resolve("target_link_target.yaml");
         Files.writeString(target, "boss-schema-version: 1\nid: target_link_target\nenabled: true\ndisplay:\n  name: \"test\"\n  show-name: true\n  description: \"desc\"\nentity:\n  type: ZOMBIE\n  max-health: 50.0\n  attributes:\n    attack-damage: 5.0\n    movement-speed: 0.2\n    armor: 2.0\n    armor-toughness: 1.0\n    knockback-resistance: 0.1\n");
 
@@ -349,6 +370,7 @@ class BossConfigWriterTest {
 
     @Test
     void testDanglingYmlSymlinkRejected() throws Exception {
+        Files.createDirectories(bossDir);
         Path createdLink = assumeSymlink(
             bossDir.resolve("dangling.yml"),
             bossDir.resolve("nonexistent.yml")
@@ -368,6 +390,7 @@ class BossConfigWriterTest {
 
     @Test
     void testDanglingYamlSymlinkRejected() throws Exception {
+        Files.createDirectories(bossDir);
         Path createdLink = assumeSymlink(
             bossDir.resolve("dangling.yaml"),
             bossDir.resolve("nonexistent.yaml")

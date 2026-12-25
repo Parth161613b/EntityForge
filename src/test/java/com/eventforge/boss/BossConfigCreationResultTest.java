@@ -66,6 +66,7 @@ class BossConfigCreationResultTest {
         Path target = result.targetPath();
         Object originalKey = Files.readAttributes(
                 target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
+        Assumptions.assumeTrue(originalKey != null, "fileKey not supported on this filesystem");
 
         // Remove original and put a replacement at the same path
         Files.delete(target);
@@ -104,7 +105,24 @@ class BossConfigCreationResultTest {
         Files.delete(target);
         Path linkTarget = tempDir.resolve("link_target.yml");
         Files.writeString(linkTarget, "link target content");
-        Files.createSymbolicLink(target, linkTarget);
+        try {
+            Files.createSymbolicLink(target, linkTarget);
+        } catch (java.nio.file.AccessDeniedException ex) {
+            Assumptions.abort("Symbolic link creation denied by OS permissions: "
+                    + ex.getMessage());
+            return;
+        } catch (UnsupportedOperationException ex) {
+            Assumptions.abort("Symbolic links not supported by filesystem: "
+                    + ex.getMessage());
+            return;
+        } catch (SecurityException ex) {
+            Assumptions.abort("Symbolic link creation blocked by security manager: "
+                    + ex.getMessage());
+            return;
+        } catch (IOException ex) {
+            Assumptions.abort("Cannot create symbolic link: " + ex.getMessage());
+            return;
+        }
 
         // Verify target is now a symlink
         assertTrue(Files.isSymbolicLink(target));
@@ -170,5 +188,134 @@ class BossConfigCreationResultTest {
         assertEquals("content_test", result.config().id().value());
         assertNotNull(result.targetPath());
         assertTrue(Files.exists(result.targetPath()));
+    }
+
+    @Test
+    void testSafeCleanupLogsWarningWhenIdentityMismatch() throws Exception {
+        BossConfigCreationResult result = createSuccessfulResult("log_identity_test");
+        assertTrue(result.isSuccess());
+
+        Path target = result.targetPath();
+        assertNotNull(target);
+        assertTrue(Files.exists(target));
+
+        BasicFileAttributes before = Files.readAttributes(
+                target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        Object originalKey = before.fileKey();
+        Assumptions.assumeTrue(originalKey != null, "fileKey not supported on this filesystem");
+
+        Files.delete(target);
+        Path replacement = tempDir.resolve("log_replacement.yml");
+        Files.writeString(replacement, "different content");
+        Files.move(replacement, target);
+
+        BasicFileAttributes after = Files.readAttributes(
+                target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        Object newKey = after.fileKey();
+        Assumptions.assumeTrue(newKey != null, "fileKey not supported on this filesystem");
+        assertNotEquals(originalKey, newKey, "Replacement file should have different identity");
+
+        java.util.logging.Logger testLogger = java.util.logging.Logger.getLogger(
+                "test.safeCleanup.identity." + System.nanoTime());
+        testLogger.setUseParentHandlers(false);
+        final java.util.List<java.util.logging.LogRecord> captured = new java.util.ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                captured.add(record);
+            }
+            @Override
+            public void flush() {
+            }
+            @Override
+            public void close() {
+            }
+        };
+        testLogger.addHandler(handler);
+
+        try {
+            result.safeCleanup(new EventForgeLogger(testLogger));
+
+            assertTrue(Files.exists(target), "Replacement file should not be deleted");
+            assertTrue(Files.readString(target).contains("different content"),
+                "Replacement content should be intact");
+
+            boolean warningLogged = captured.stream()
+                .anyMatch(r -> r.getLevel() == java.util.logging.Level.WARNING
+                    && r.getMessage().contains("Safe cleanup skipped")
+                    && r.getMessage().contains("file identity"));
+            assertTrue(warningLogged,
+                "safeCleanup should log a WARNING when file identity does not match");
+        } finally {
+            testLogger.removeHandler(handler);
+        }
+    }
+
+    @Test
+    void testSafeCleanupLogsWarningWhenNotRegularFile() throws Exception {
+        BossConfigCreationResult result = createSuccessfulResult("log_notregular_test");
+        assertTrue(result.isSuccess());
+
+        Path target = result.targetPath();
+        assertNotNull(target);
+        assertTrue(Files.exists(target));
+
+        Files.delete(target);
+        Path linkTarget = tempDir.resolve("log_link_target.yml");
+        Files.writeString(linkTarget, "link target content");
+        try {
+            Files.createSymbolicLink(target, linkTarget);
+        } catch (java.nio.file.AccessDeniedException ex) {
+            Assumptions.abort("Symbolic link creation denied by OS permissions: "
+                    + ex.getMessage());
+            return;
+        } catch (UnsupportedOperationException ex) {
+            Assumptions.abort("Symbolic links not supported by filesystem: "
+                    + ex.getMessage());
+            return;
+        } catch (SecurityException ex) {
+            Assumptions.abort("Symbolic link creation blocked by security manager: "
+                    + ex.getMessage());
+            return;
+        } catch (IOException ex) {
+            Assumptions.abort("Cannot create symbolic link: " + ex.getMessage());
+            return;
+        }
+
+        assertTrue(Files.isSymbolicLink(target));
+
+        java.util.logging.Logger testLogger = java.util.logging.Logger.getLogger(
+                "test.safeCleanup.notregular." + System.nanoTime());
+        testLogger.setUseParentHandlers(false);
+        final java.util.List<java.util.logging.LogRecord> captured = new java.util.ArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                captured.add(record);
+            }
+            @Override
+            public void flush() {
+            }
+            @Override
+            public void close() {
+            }
+        };
+        testLogger.addHandler(handler);
+
+        try {
+            result.safeCleanup(new EventForgeLogger(testLogger));
+
+            assertTrue(Files.isSymbolicLink(target),
+                "Symbolic link should not be deleted by safe cleanup");
+
+            boolean warningLogged = captured.stream()
+                .anyMatch(r -> r.getLevel() == java.util.logging.Level.WARNING
+                    && r.getMessage().contains("Safe cleanup skipped")
+                    && r.getMessage().contains("not a regular file"));
+            assertTrue(warningLogged,
+                "safeCleanup should log a WARNING when target is not a regular file");
+        } finally {
+            testLogger.removeHandler(handler);
+        }
     }
 }
