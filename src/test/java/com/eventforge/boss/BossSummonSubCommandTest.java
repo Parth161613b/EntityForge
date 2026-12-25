@@ -1,14 +1,161 @@
 package com.eventforge.boss;
 
 import org.bukkit.ChatColor;
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Proxy;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class BossSummonSubCommandTest {
+
+    private static BossConfig makeConfig(String id, EntityType type, boolean enabled) {
+        return new BossConfig(
+            1, BossId.of(id), enabled, "<red>Test", true,
+            "test", type, 100.0, java.util.List.of()
+        );
+    }
+
+    // Fake ownership marker for tests
+    static class FakeOwnershipMarker implements BossOwnershipMarker {
+        @Override
+        public void mark(Entity entity, BossId bossId) {}
+        @Override
+        public boolean isMarked(Entity entity) { return false; }
+        @Override
+        public void clear(Entity entity) {}
+    }
+
+    // ---- Mock Player ----
+    private static Player mockPlayer(String name, World world, Location loc) {
+        return (Player) Proxy.newProxyInstance(
+            Player.class.getClassLoader(),
+            new Class<?>[]{ Player.class },
+            (proxy, method, args) -> {
+                String n = method.getName();
+                switch (n) {
+                    case "getName": return name;
+                    case "getLocation": return loc;
+                    case "getWorld": return world;
+                    case "hasPermission":
+                        String perm = (String) args[0];
+                        return perm.equals("eventforge.boss.summon");
+                    case "sendMessage": return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+    }
+
+    // ---- Mock CommandSender (console, no permission) ----
+    private static CommandSender mockConsoleSender() {
+        return (CommandSender) Proxy.newProxyInstance(
+            CommandSender.class.getClassLoader(),
+            new Class<?>[]{ CommandSender.class },
+            (proxy, method, args) -> {
+                String n = method.getName();
+                switch (n) {
+                    case "hasPermission": return false;
+                    case "sendMessage": return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+    }
+
+    // ---- Mock CommandSender with permission ----
+    private static CommandSender mockSenderWithPermission() {
+        return (CommandSender) Proxy.newProxyInstance(
+            CommandSender.class.getClassLoader(),
+            new Class<?>[]{ CommandSender.class },
+            (proxy, method, args) -> {
+                String n = method.getName();
+                switch (n) {
+                    case "hasPermission":
+                        String perm = (String) args[0];
+                        return perm.equals("eventforge.boss.summon");
+                    case "sendMessage": return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+    }
+
+    // ---- Mock World ----
+    private static World mockWorld(String name) {
+        return (World) Proxy.newProxyInstance(
+            World.class.getClassLoader(),
+            new Class<?>[]{ World.class },
+            (proxy, method, args) -> {
+                String n = method.getName();
+                switch (n) {
+                    case "getName": return name;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+    }
+
+    // ---- Mock Mob ----
+    private static Mob mockMob(UUID uuid, Location location, boolean[] valid) {
+        return (Mob) Proxy.newProxyInstance(
+            Mob.class.getClassLoader(),
+            new Class<?>[]{ Mob.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getUniqueId": return uuid;
+                    case "isValid": return valid[0];
+                    case "isDead": return !valid[0];
+                    case "getLocation": return location;
+                    case "getWorld": return location.getWorld();
+                    case "getType": return EntityType.ZOMBIE;
+                    case "getHealth": return 20.0;
+                    case "getMaxHealth": return 20.0;
+                    case "remove": valid[0] = false; return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+    }
+
+    // ---- Tests ----
 
     @Test
     void testCommandName() {
@@ -41,40 +188,218 @@ class BossSummonSubCommandTest {
     }
 
     @Test
-    void testTabCompletionEmptyArgs() {
-        BossSummonSubCommand cmd = new CommandStub();
-        var result = cmd.tabComplete(null, new String[]{});
-        assertNotNull(result);
-        assertTrue(result.isEmpty());
+    void testConsoleSenderRejected() throws Exception {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        registry.register(config);
+
+        java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicReference<BossConfig> lastConfig = new java.util.concurrent.atomic.AtomicReference<>();
+        BossSpawnOperation spawnOp = (c, l) -> {
+            spawnCount.incrementAndGet();
+            lastConfig.set(c);
+            return null;
+        };
+        BossOwnershipMarker marker = new FakeOwnershipMarker();
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, () -> true, () -> java.util.List.of());
+
+        BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()));
+
+        cmd.execute(mockConsoleSender(), new String[]{"test_boss"});
+
+        assertEquals(0, spawnCount.get(), "Console should not trigger spawn");
     }
 
     @Test
-    void testTabCompletionWithPrefix() {
+    void testNoArgumentRejected() throws Exception {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        registry.register(config);
+
+        java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
+        BossOwnershipMarker marker = new FakeOwnershipMarker();
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, () -> true, () -> java.util.List.of());
+
+        BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()));
+
+        Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
+        cmd.execute(player, new String[]{});
+
+        assertEquals(0, spawnCount.get(), "No args should not trigger spawn");
+    }
+
+    @Test
+    void testExtraArgumentsRejected() throws Exception {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        registry.register(config);
+
+        java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
+        BossOwnershipMarker marker = new FakeOwnershipMarker();
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, () -> true, () -> java.util.List.of());
+
+        BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()));
+
+        Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
+        cmd.execute(player, new String[]{"test_boss", "extra"});
+
+        assertEquals(0, spawnCount.get(), "Extra args should not trigger spawn");
+    }
+
+    @Test
+    void testInvalidBossIdRejected() throws Exception {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
+        BossOwnershipMarker marker = new FakeOwnershipMarker();
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, () -> true, () -> java.util.List.of());
+
+        BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()));
+
+        Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
+        cmd.execute(player, new String[]{"INVALID!!ID"});
+
+        assertEquals(0, spawnCount.get(), "Invalid ID should not trigger spawn");
+    }
+
+    @Test
+    void testUnknownBossRejected() throws Exception {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
+        BossOwnershipMarker marker = new FakeOwnershipMarker();
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, () -> true, () -> java.util.List.of());
+
+        BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()));
+
+        Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
+        cmd.execute(player, new String[]{"nonexistent_boss"});
+
+        assertEquals(0, spawnCount.get(), "Unknown boss should not trigger spawn");
+    }
+
+    @Test
+    void testDisabledBossRejected() throws Exception {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig disabled = makeConfig("disabled_boss", EntityType.ZOMBIE, false);
+        registry.register(disabled);
+        java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        BossSpawnOperation spawnOp = (c, l) -> { spawnCount.incrementAndGet(); return null; };
+        BossOwnershipMarker marker = new FakeOwnershipMarker();
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, () -> true, () -> java.util.List.of());
+
+        BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()));
+
+        Player player = mockPlayer("test", mockWorld("w"), new Location(null, 0, 0, 0));
+        cmd.execute(player, new String[]{"disabled_boss"});
+
+        assertEquals(0, spawnCount.get(), "Disabled boss should not trigger spawn");
+    }
+
+    @Test
+    void testValidBossSpawned() throws Exception {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        registry.register(config);
+
+        java.util.concurrent.atomic.AtomicInteger spawnCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicReference<BossConfig> lastConfig = new java.util.concurrent.atomic.AtomicReference<>();
+        BossSpawnOperation spawnOp = (c, l) -> {
+            spawnCount.incrementAndGet();
+            lastConfig.set(c);
+            return null;
+        };
+        BossOwnershipMarker marker = new FakeOwnershipMarker();
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, () -> true, () -> java.util.List.of());
+
+        BossSummonSubCommand cmd = new BossSummonSubCommand(null, registry, manager,
+            new com.eventforge.util.EventForgeLogger(
+                java.util.logging.Logger.getGlobal()));
+
+        World world = mockWorld("test_world");
+        Player player = mockPlayer("test", world, new Location(world, 100, 64, 100));
+        cmd.execute(player, new String[]{"test_boss"});
+
+        assertEquals(1, spawnCount.get());
+        assertEquals(config, lastConfig.get());
+    }
+
+    @Test
+    void testTabCompletionRequiresPermission() {
         BossConfigRegistry registry = new BossConfigRegistry();
         BossConfig config = makeConfig("zombie_boss", EntityType.ZOMBIE, true);
         registry.register(config);
         BossSummonSubCommand cmd = new CommandStub(registry);
-        var result = cmd.tabComplete(null, new String[]{"z"});
-        assertNotNull(result);
+
+        // Sender without permission
+        var result = cmd.tabComplete(mockConsoleSender(), new String[]{"z"});
+        assertTrue(result.isEmpty(), "Tab completion should be empty without permission");
+
+        // Sender with permission
+        var result2 = cmd.tabComplete(mockSenderWithPermission(), new String[]{"z"});
+        assertTrue(result2.contains("zombie_boss"), "Tab completion should suggest with permission");
+    }
+
+    @Test
+    void testTabCompletionFiltersByPrefix() {
+        BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig c1 = makeConfig("zombie_boss", EntityType.ZOMBIE, true);
+        BossConfig c2 = makeConfig("skeleton_boss", EntityType.SKELETON, true);
+        registry.register(c1);
+        registry.register(c2);
+        BossSummonSubCommand cmd = new CommandStub(registry);
+
+        var result = cmd.tabComplete(mockSenderWithPermission(), new String[]{"zom"});
         assertTrue(result.contains("zombie_boss"));
+        assertFalse(result.contains("skeleton_boss"));
     }
 
     @Test
     void testTabCompletionExcludesDisabled() {
         BossConfigRegistry registry = new BossConfigRegistry();
+        BossConfig enabled = makeConfig("enabled_boss", EntityType.ZOMBIE, true);
         BossConfig disabled = makeConfig("disabled_boss", EntityType.ZOMBIE, false);
+        registry.register(enabled);
         registry.register(disabled);
         BossSummonSubCommand cmd = new CommandStub(registry);
-        var result = cmd.tabComplete(null, new String[]{"dis"});
-        assertNotNull(result);
-        assertFalse(result.contains("disabled_boss"));
-    }
 
-    private static BossConfig makeConfig(String id, EntityType type, boolean enabled) {
-        return new BossConfig(
-            1, BossId.of(id), enabled, "<red>Test", true,
-            "test", type, 100.0, java.util.List.of()
-        );
+        var result = cmd.tabComplete(mockSenderWithPermission(), new String[]{"dis"});
+        assertFalse(result.contains("disabled_boss"), "Disabled boss should not be suggested");
     }
 
     static class CommandStub extends BossSummonSubCommand {

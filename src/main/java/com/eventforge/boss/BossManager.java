@@ -21,12 +21,67 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.logging.Level;
 
+/**
+ * Abstraction for spawning a boss entity.
+ * <p>
+ * Production delegates to {@link BossSpawner#spawn(BossConfig, Location)}.
+ * Tests supply a controlled spawn result without touching Bukkit APIs.
+ */
+@FunctionalInterface
+interface BossSpawnOperation {
+    Mob spawn(BossConfig config, Location location);
+}
+
+/**
+ * Abstraction for marking entities as EventForge-managed bosses.
+ * <p>
+ * Production uses PersistentDataContainer with EventForge NamespacedKeys.
+ * Tests supply an injectable fake implementation.
+ */
+interface BossOwnershipMarker {
+    void mark(Entity entity, BossId bossId);
+    boolean isMarked(Entity entity);
+    void clear(Entity entity);
+}
+
+/**
+ * Abstraction for checking whether the current thread is the server thread.
+ */
+@FunctionalInterface
+interface ServerThreadChecker {
+    boolean isPrimaryThread();
+}
+
+/**
+ * Abstraction for providing loaded worlds.
+ */
+@FunctionalInterface
+interface WorldProvider {
+    List<World> getWorlds();
+}
+
+/**
+ * Central runtime manager for boss instances.
+ * <p>
+ * Spawns boss instances, tracks them in memory, handles entity death and
+ * removal events, and cleans up managed entities on shutdown.
+ * <p>
+ * All public methods that read or mutate manager state enforce the
+ * server-thread requirement. This is main-thread ownership — concurrent
+ * collections are deliberately not used to hide unsafe access.
+ * <p>
+ * Returned {@link BossInstance} entity references are Bukkit objects and
+ * must only be accessed on the server thread.
+ */
 public class BossManager implements Listener {
 
     public static final String MANAGED_BOSS_KEY = "eventforge_managed_boss";
@@ -34,7 +89,10 @@ public class BossManager implements Listener {
 
     private final JavaPlugin plugin;
     protected final EventForgeLogger logger;
-    private final BossSpawner spawner;
+    private final BossSpawnOperation spawnOperation;
+    private final BossOwnershipMarker ownershipMarker;
+    private final ServerThreadChecker serverThreadChecker;
+    private final WorldProvider worldProvider;
     private final NamespacedKey managedKey;
     private final NamespacedKey bossIdKey;
 
@@ -42,19 +100,37 @@ public class BossManager implements Listener {
     protected final Map<BossId, Set<UUID>> instancesByBossId = new HashMap<>();
     protected volatile boolean closed = false;
 
+    /**
+     * Production constructor. Wires real BossSpawner, PersistentDataContainer
+     * ownership marking, Bukkit server-thread check, and Bukkit world provider.
+     */
     public BossManager(JavaPlugin plugin, EventForgeLogger logger, BossSpawner spawner) {
         this.plugin = Objects.requireNonNull(plugin, "Plugin cannot be null");
         this.logger = Objects.requireNonNull(logger, "Logger cannot be null");
-        this.spawner = Objects.requireNonNull(spawner, "Spawner cannot be null");
+        this.spawnOperation = Objects.requireNonNull(spawner, "Spawner cannot be null")
+                ::spawn;
+        this.ownershipMarker = new PdcOwnershipMarker(plugin);
+        this.serverThreadChecker = plugin.getServer()::isPrimaryThread;
+        this.worldProvider = plugin.getServer()::getWorlds;
         this.managedKey = new NamespacedKey(plugin, MANAGED_BOSS_KEY);
         this.bossIdKey = new NamespacedKey(plugin, BOSS_ID_KEY);
     }
 
-    // Package-private constructor for testing without a real plugin
-    BossManager(EventForgeLogger logger) {
+    /**
+     * Test constructor. Accepts injectable abstractions so tests exercise
+     * the real BossManager implementation without overriding its behavior.
+     */
+    BossManager(EventForgeLogger logger,
+                BossSpawnOperation spawnOperation,
+                BossOwnershipMarker ownershipMarker,
+                ServerThreadChecker serverThreadChecker,
+                WorldProvider worldProvider) {
         this.plugin = null;
         this.logger = Objects.requireNonNull(logger, "Logger cannot be null");
-        this.spawner = null;
+        this.spawnOperation = Objects.requireNonNull(spawnOperation, "Spawn operation cannot be null");
+        this.ownershipMarker = Objects.requireNonNull(ownershipMarker, "Ownership marker cannot be null");
+        this.serverThreadChecker = Objects.requireNonNull(serverThreadChecker, "Server thread checker cannot be null");
+        this.worldProvider = Objects.requireNonNull(worldProvider, "World provider cannot be null");
         this.managedKey = null;
         this.bossIdKey = null;
     }
@@ -65,31 +141,70 @@ public class BossManager implements Listener {
         Objects.requireNonNull(config, "Config cannot be null");
         Objects.requireNonNull(location, "Location cannot be null");
 
-        Mob mob = spawner.spawn(config, location);
-        if (mob == null) {
+        boolean instanceCreated = false;
+        boolean ownershipApplied = false;
+        boolean uuidRegistered = false;
+        boolean bossIdIndexed = false;
+        Mob mob = null;
+
+        try {
+            mob = spawnOperation.spawn(config, location);
+            if (mob == null) {
+                return null;
+            }
+
+            BossInstance instance = new BossInstance(
+                    mob.getUniqueId(), config.id(), config, mob, location);
+            instanceCreated = true;
+
+            ownershipMarker.mark(mob, config.id());
+            ownershipApplied = true;
+
+            activeInstances.put(instance.entityUuid(), instance);
+            uuidRegistered = true;
+
+            instancesByBossId.computeIfAbsent(config.id(), k -> new HashSet<>())
+                    .add(instance.entityUuid());
+            bossIdIndexed = true;
+
+            logger.info("[EventForge] BossManager: tracked instance '" + config.id()
+                    + "' (UUID: " + instance.entityUuid() + ")");
+            return instance;
+        } catch (Exception ex) {
+            // Rollback everything that was completed
+            logger.log(Level.SEVERE, "[EventForge] BossManager: spawn failed for '"
+                    + config.id() + "', rolling back", ex);
+
+            if (bossIdIndexed) {
+                Set<UUID> uuids = instancesByBossId.get(config.id());
+                if (uuids != null) {
+                    uuids.remove(mob == null ? null : mob.getUniqueId());
+                    if (uuids != null && uuids.isEmpty()) {
+                        instancesByBossId.remove(config.id());
+                    }
+                }
+            }
+            if (uuidRegistered && mob != null) {
+                activeInstances.remove(mob.getUniqueId());
+            }
+            if (ownershipApplied && mob != null) {
+                ownershipMarker.clear(mob);
+            }
+            if (instanceCreated && mob != null && mob.isValid()) {
+                mob.remove();
+            }
             return null;
         }
-
-        BossInstance instance = new BossInstance(
-                mob.getUniqueId(), config.id(), config, mob, location);
-
-        markManaged(mob, config.id());
-
-        activeInstances.put(instance.entityUuid(), instance);
-        instancesByBossId.computeIfAbsent(config.id(), k -> new HashSet<>())
-                .add(instance.entityUuid());
-
-        logger.info("[EventForge] BossManager: tracked instance '" + config.id()
-                + "' (UUID: " + instance.entityUuid() + ")");
-        return instance;
     }
 
     public BossInstance getInstance(UUID entityUuid) {
+        checkServerThread();
         Objects.requireNonNull(entityUuid, "Entity UUID cannot be null");
         return activeInstances.get(entityUuid);
     }
 
     public Collection<BossInstance> getInstances(BossId bossId) {
+        checkServerThread();
         Objects.requireNonNull(bossId, "Boss ID cannot be null");
         Set<UUID> uuids = instancesByBossId.get(bossId);
         if (uuids == null || uuids.isEmpty()) {
@@ -107,15 +222,18 @@ public class BossManager implements Listener {
     }
 
     public Collection<BossInstance> getActiveInstances() {
+        checkServerThread();
         return Collections.unmodifiableCollection(
                 new java.util.ArrayList<>(activeInstances.values()));
     }
 
     public int getActiveCount() {
+        checkServerThread();
         return activeInstances.size();
     }
 
     public int getActiveCount(BossId bossId) {
+        checkServerThread();
         Objects.requireNonNull(bossId, "Boss ID cannot be null");
         Set<UUID> uuids = instancesByBossId.get(bossId);
         if (uuids == null) {
@@ -134,18 +252,30 @@ public class BossManager implements Listener {
         checkServerThread();
         Objects.requireNonNull(entityUuid, "Entity UUID cannot be null");
 
-        BossInstance instance = activeInstances.remove(entityUuid);
+        BossInstance instance = activeInstances.get(entityUuid);
         if (instance == null) {
             return false;
         }
-        Set<UUID> uuids = instancesByBossId.get(instance.bossId());
-        if (uuids != null) {
-            uuids.remove(entityUuid);
-            if (uuids.isEmpty()) {
-                instancesByBossId.remove(instance.bossId());
+
+        Mob entity = instance.entity();
+        if (instance.markRemoved()) {
+            activeInstances.remove(entityUuid);
+            Set<UUID> uuids = instancesByBossId.get(instance.bossId());
+            if (uuids != null) {
+                uuids.remove(entityUuid);
+                if (uuids.isEmpty()) {
+                    instancesByBossId.remove(instance.bossId());
+                }
             }
+            if (entity != null && entity.isValid()) {
+                entity.remove();
+            }
+            ownershipMarker.clear(entity);
+            logger.info("[EventForge] BossManager: boss '" + instance.bossId()
+                    + "' removed (UUID: " + entityUuid + ")");
+            return true;
         }
-        return true;
+        return false;
     }
 
     public void removeAll() {
@@ -157,7 +287,7 @@ public class BossManager implements Listener {
             if (entity != null && entity.isValid()) {
                 entity.remove();
             }
-            instance.markShutdown();
+            instance.markRemoved();
         }
         activeInstances.clear();
         instancesByBossId.clear();
@@ -243,9 +373,6 @@ public class BossManager implements Listener {
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     public void onChunkLoad(ChunkLoadEvent event) {
         checkServerThread();
-        if (managedKey == null) {
-            return; // test mode
-        }
         Chunk chunk = event.getChunk();
         if (chunk == null) {
             return;
@@ -254,8 +381,7 @@ public class BossManager implements Listener {
             if (!(entity instanceof Mob)) {
                 continue;
             }
-            PersistentDataContainer pdc = entity.getPersistentDataContainer();
-            if (!pdc.has(managedKey, PersistentDataType.BYTE)) {
+            if (!ownershipMarker.isMarked(entity)) {
                 continue;
             }
             UUID uuid = entity.getUniqueId();
@@ -276,35 +402,25 @@ public class BossManager implements Listener {
     }
 
     private void markManaged(Entity entity, BossId bossId) {
-        PersistentDataContainer pdc = entity.getPersistentDataContainer();
-        pdc.set(managedKey, PersistentDataType.BYTE, (byte) 1);
-        pdc.set(bossIdKey, PersistentDataType.STRING, bossId.value());
+        ownershipMarker.mark(entity, bossId);
     }
 
     public boolean isManaged(Entity entity) {
         if (entity == null) {
             return false;
         }
-        if (managedKey == null) {
-            return true; // test mode
-        }
-        PersistentDataContainer pdc = entity.getPersistentDataContainer();
-        return pdc != null && pdc.has(managedKey, PersistentDataType.BYTE);
+        return ownershipMarker.isMarked(entity);
     }
 
     public void cleanupStaleManagedEntities() {
         checkServerThread();
-        if (managedKey == null) {
-            return; // test mode
-        }
         int removed = 0;
-        for (World world : plugin.getServer().getWorlds()) {
+        for (World world : worldProvider.getWorlds()) {
             for (Entity entity : world.getEntities()) {
                 if (!(entity instanceof Mob)) {
                     continue;
                 }
-                PersistentDataContainer pdc = entity.getPersistentDataContainer();
-                if (!pdc.has(managedKey, PersistentDataType.BYTE)) {
+                if (!ownershipMarker.isMarked(entity)) {
                     continue;
                 }
                 UUID uuid = entity.getUniqueId();
@@ -322,7 +438,7 @@ public class BossManager implements Listener {
     }
 
     protected void checkServerThread() {
-        if (!plugin.getServer().isPrimaryThread()) {
+        if (!serverThreadChecker.isPrimaryThread()) {
             throw new IllegalStateException(
                     "BossManager operations must occur on the server thread");
         }
@@ -331,6 +447,40 @@ public class BossManager implements Listener {
     protected void checkNotClosed() {
         if (closed) {
             throw new IllegalStateException("BossManager is closed");
+        }
+    }
+
+    /**
+     * Production implementation of {@link BossOwnershipMarker} using
+     * PersistentDataContainer with EventForge NamespacedKeys.
+     */
+    static class PdcOwnershipMarker implements BossOwnershipMarker {
+        private final NamespacedKey managedKey;
+        private final NamespacedKey bossIdKey;
+
+        PdcOwnershipMarker(JavaPlugin plugin) {
+            this.managedKey = new NamespacedKey(plugin, MANAGED_BOSS_KEY);
+            this.bossIdKey = new NamespacedKey(plugin, BOSS_ID_KEY);
+        }
+
+        @Override
+        public void mark(Entity entity, BossId bossId) {
+            PersistentDataContainer pdc = entity.getPersistentDataContainer();
+            pdc.set(managedKey, PersistentDataType.BYTE, (byte) 1);
+            pdc.set(bossIdKey, PersistentDataType.STRING, bossId.value());
+        }
+
+        @Override
+        public boolean isMarked(Entity entity) {
+            PersistentDataContainer pdc = entity.getPersistentDataContainer();
+            return pdc != null && pdc.has(managedKey, PersistentDataType.BYTE);
+        }
+
+        @Override
+        public void clear(Entity entity) {
+            PersistentDataContainer pdc = entity.getPersistentDataContainer();
+            pdc.remove(managedKey);
+            pdc.remove(bossIdKey);
         }
     }
 }
