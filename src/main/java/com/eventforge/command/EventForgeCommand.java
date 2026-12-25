@@ -141,17 +141,32 @@ public class EventForgeCommand implements CommandExecutor, TabCompleter {
         List<String> completions = new ArrayList<>();
 
         if (args.length == 1) {
-            // Complete subcommand names
+            // Complete subcommand names, filtering by permission
             String prefix = args[0].toLowerCase();
             for (String name : subCommands.keySet()) {
-                if (name.startsWith(prefix)) {
-                    completions.add(name);
+                if (!name.startsWith(prefix)) {
+                    continue;
                 }
+                SubCommand subCommand = subCommands.get(name);
+                if (subCommand == null) {
+                    continue;
+                }
+                // Preserve public commands where permission is null
+                if (subCommand.getPermission() != null
+                        && !sender.hasPermission(subCommand.getPermission())) {
+                    continue;
+                }
+                completions.add(name);
             }
         } else if (args.length >= 2) {
             String subCommandName = args[0].toLowerCase();
             SubCommand subCommand = subCommands.get(subCommandName);
             if (subCommand != null) {
+                // Enforce parent subcommand permission before delegating
+                if (subCommand.getPermission() != null
+                        && !sender.hasPermission(subCommand.getPermission())) {
+                    return Collections.emptyList();
+                }
                 String[] subArgs = java.util.Arrays.copyOfRange(args, 1, args.length);
                 completions.addAll(subCommand.tabComplete(sender, subArgs));
             }

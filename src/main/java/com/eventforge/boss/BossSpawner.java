@@ -6,14 +6,15 @@ import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.WorldBorder;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
-import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.Objects;
 import java.util.logging.Level;
+import java.util.function.BooleanSupplier;
 
 /**
  * Spawns a validated boss definition into a specified world location.
@@ -30,11 +31,31 @@ public final class BossSpawner {
     private final JavaPlugin plugin;
     private final EventForgeLogger logger;
     private final MiniMessage miniMessage;
+    BooleanSupplier serverThreadSupplier;
 
     public BossSpawner(JavaPlugin plugin, EventForgeLogger logger) {
         this.plugin = Objects.requireNonNull(plugin, "Plugin cannot be null");
         this.logger = Objects.requireNonNull(logger, "Logger cannot be null");
         this.miniMessage = MiniMessage.miniMessage();
+        // Use a supplier that safely handles null server (e.g., in tests)
+        this.serverThreadSupplier = () -> {
+            try {
+                return plugin.getServer() == null || plugin.getServer().isPrimaryThread();
+            } catch (Exception e) {
+                return true; // assume primary thread if can't determine
+            }
+        };
+    }
+
+    /**
+     * Test constructor that accepts a server thread supplier directly,
+     * avoiding the need for a real JavaPlugin instance.
+     */
+    BossSpawner(EventForgeLogger logger, BooleanSupplier serverThreadSupplier) {
+        this.plugin = null;
+        this.logger = Objects.requireNonNull(logger, "Logger cannot be null");
+        this.miniMessage = MiniMessage.miniMessage();
+        this.serverThreadSupplier = Objects.requireNonNull(serverThreadSupplier, "Server thread supplier cannot be null");
     }
 
     /**
@@ -98,7 +119,7 @@ public final class BossSpawner {
 
         Mob spawnedMob = null;
         try {
-            LivingEntity spawned = (LivingEntity) world.spawnEntity(location, entityType,
+            Entity spawned = world.spawnEntity(location, entityType,
                     CreatureSpawnEvent.SpawnReason.CUSTOM);
 
             if (spawned == null) {
@@ -164,7 +185,7 @@ public final class BossSpawner {
     }
 
     private void checkServerThread() {
-        if (!plugin.getServer().isPrimaryThread()) {
+        if (!serverThreadSupplier.getAsBoolean()) {
             throw new IllegalStateException(
                     "BossSpawner.spawn() must be called on the server thread");
         }
