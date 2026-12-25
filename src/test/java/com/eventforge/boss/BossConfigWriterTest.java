@@ -2,6 +2,7 @@ package com.eventforge.boss;
 
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.EntityType;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,6 +37,21 @@ class BossConfigWriterTest {
                 new EventForgeLogger(java.util.logging.Logger.getGlobal()));
         registry = new BossConfigRegistry();
         writer = new BossConfigWriter(null, bossDir);
+    }
+
+    // Helper: attempt symlink creation, assume aborted if unsupported
+    private Path assumeSymlink(Path link, Path target) {
+        try {
+            Files.createSymbolicLink(link, target);
+            return link;
+        } catch (UnsupportedOperationException ex) {
+            Assumptions.abort("Symbolic links not supported: " + ex.getMessage());
+            return null;
+        } catch (IOException ex) {
+            // On Windows, symbolic link creation may require privileges
+            Assumptions.abort("Cannot create symbolic link: " + ex.getMessage());
+            return null;
+        }
     }
 
     @Test
@@ -234,41 +250,136 @@ class BossConfigWriterTest {
         assertTrue(String.join("\n", Files.readAllLines(file)).contains("not:valid"));
     }
 
-    @Test
-    void testTargetSymlinkNotOverwritten() throws Exception {
-        if (!Files.isSymbolicLink(bossDir)) {
-            return;
-        }
-        BossConfig first = writer.create("symlink_test");
-        assertNotNull(first);
-        Path target = bossDir.resolve("symlink_test.yml");
-        Path link = bossDir.resolve("symlink_test_link.yml");
-        Files.createSymbolicLink(link, target);
+    // ===== DIRECTORY SYMLINK TESTS =====
 
-        assertNull(writer.create("symlink_test_link"));
-        assertTrue(Files.isSymbolicLink(link));
+    @Test
+    void testBossDirectorySymlinkRejected() throws Exception {
+        Path realDir = tempDir.resolve("real_boss_dir");
+        Files.createDirectories(realDir.resolve("Boss"));
+
+        Path symlinkDir = tempDir.resolve("linked_boss_dir");
+        Path createdLink = assumeSymlink(symlinkDir, realDir.resolve("Boss"));
+        if (createdLink == null) return; // assumption aborted
+
+        BossConfigWriter symlinkWriter = new BossConfigWriter(null, symlinkDir.resolve("Boss"));
+        BossConfig config = symlinkWriter.create("linked_boss");
+        assertNull(config, "Creation through symlinked boss directory should be rejected");
+        assertFalse(Files.exists(symlinkDir.resolve("Boss").resolve("linked_boss.yml")),
+            "No config should be published through linked directory");
     }
 
     @Test
-    void testTargetDanglingSymlink() throws Exception {
-        if (!Files.isSymbolicLink(bossDir)) {
-            return;
-        }
-        Path link = bossDir.resolve("dangling.yml");
-        Files.createSymbolicLink(link, bossDir.resolve("nonexistent.yml"));
+    void testEntityForgeParentSymlinkRejected() throws Exception {
+        Path realParent = tempDir.resolve("real_entityforge");
+        Files.createDirectories(realParent.resolve("Boss"));
 
-        assertNull(writer.create("dangling"));
+        Path symlinkParent = tempDir.resolve("linked_entityforge");
+        Path createdLink = assumeSymlink(symlinkParent, realParent);
+        if (createdLink == null) return;
+
+        BossConfigWriter symlinkWriter = new BossConfigWriter(null, symlinkParent.resolve("Boss"));
+        BossConfig config = symlinkWriter.create("parent_link_boss");
+        assertNull(config, "Creation through symlinked EntityForge parent should be rejected");
     }
 
     @Test
-    void testTargetYamlDanglingSymlink() throws Exception {
-        if (!Files.isSymbolicLink(bossDir)) {
-            return;
-        }
-        Path link = bossDir.resolve("dangling.yaml");
-        Files.createSymbolicLink(link, bossDir.resolve("nonexistent.yaml"));
+    void testAncestorSymlinkRejected() throws Exception {
+        Path realAncestor = tempDir.resolve("real_ancestor");
+        Files.createDirectories(realAncestor.resolve("EntityForge").resolve("Boss"));
 
-        assertNull(writer.create("dangling_yaml"));
+        Path symlinkAncestor = tempDir.resolve("linked_ancestor");
+        Path createdLink = assumeSymlink(symlinkAncestor, realAncestor);
+        if (createdLink == null) return;
+
+        BossConfigWriter symlinkWriter = new BossConfigWriter(null,
+            symlinkAncestor.resolve("EntityForge").resolve("Boss"));
+        BossConfig config = symlinkWriter.create("ancestor_link_boss");
+        assertNull(config, "Creation through symlinked ancestor should be rejected");
+    }
+
+    @Test
+    void testNormalNestedDirectoryCreation() throws Exception {
+        Path nestedBossDir = tempDir.resolve("new_nested").resolve("EntityForge").resolve("Boss");
+        BossConfigWriter nestedWriter = new BossConfigWriter(null, nestedBossDir);
+        BossConfig config = nestedWriter.create("nested_boss");
+        assertNotNull(config, "Normal nested directory creation should succeed");
+        assertTrue(Files.exists(nestedBossDir.resolve("nested_boss.yml")),
+            "Config should exist in intended Boss directory");
+    }
+
+    // ===== TARGET SYMLINK TESTS =====
+
+    @Test
+    void testExistingYmlSymlinkNotOverwritten() throws Exception {
+        Path createdLink = assumeSymlink(
+            bossDir.resolve("target_link.yml"),
+            bossDir.resolve("target_link_target.yml")
+        );
+        if (createdLink == null) return;
+
+        Files.createDirectories(bossDir);
+        Path target = bossDir.resolve("target_link_target.yml");
+        Files.writeString(target, "boss-schema-version: 1\nid: target_link_target\nenabled: true\ndisplay:\n  name: \"test\"\n  show-name: true\n  description: \"desc\"\nentity:\n  type: ZOMBIE\n  max-health: 50.0\n  attributes:\n    attack-damage: 5.0\n    movement-speed: 0.2\n    armor: 2.0\n    armor-toughness: 1.0\n    knockback-resistance: 0.1\n");
+
+        assertTrue(Files.isSymbolicLink(bossDir.resolve("target_link.yml")));
+        assertNull(writer.create("target_link"),
+            "Creation with existing .yml symlink target should be rejected");
+        assertTrue(Files.isSymbolicLink(bossDir.resolve("target_link.yml")),
+            "Symbolic link should remain untouched");
+    }
+
+    @Test
+    void testExistingYamlSymlinkNotOverwritten() throws Exception {
+        Path createdLink = assumeSymlink(
+            bossDir.resolve("target_link.yaml"),
+            bossDir.resolve("target_link_target.yaml")
+        );
+        if (createdLink == null) return;
+
+        Files.createDirectories(bossDir);
+        Path target = bossDir.resolve("target_link_target.yaml");
+        Files.writeString(target, "boss-schema-version: 1\nid: target_link_target\nenabled: true\ndisplay:\n  name: \"test\"\n  show-name: true\n  description: \"desc\"\nentity:\n  type: ZOMBIE\n  max-health: 50.0\n  attributes:\n    attack-damage: 5.0\n    movement-speed: 0.2\n    armor: 2.0\n    armor-toughness: 1.0\n    knockback-resistance: 0.1\n");
+
+        assertTrue(Files.isSymbolicLink(bossDir.resolve("target_link.yaml")));
+        assertNull(writer.create("target_link"),
+            "Creation with existing .yaml symlink target should be rejected");
+        assertTrue(Files.isSymbolicLink(bossDir.resolve("target_link.yaml")),
+            "Symbolic link should remain untouched");
+    }
+
+    @Test
+    void testDanglingYmlSymlinkRejected() throws Exception {
+        Path createdLink = assumeSymlink(
+            bossDir.resolve("dangling.yml"),
+            bossDir.resolve("nonexistent.yml")
+        );
+        if (createdLink == null) return;
+
+        assertTrue(Files.isSymbolicLink(bossDir.resolve("dangling.yml")),
+            "Dangling link should exist");
+        assertTrue(Files.exists(bossDir.resolve("dangling.yml"), LinkOption.NOFOLLOW_LINKS),
+            "Dangling link should be detected as existing with NOFOLLOW_LINKS");
+
+        assertNull(writer.create("dangling"),
+            "Creation with dangling .yml symlink should be rejected");
+        assertTrue(Files.isSymbolicLink(bossDir.resolve("dangling.yml")),
+            "Dangling symlink should still exist");
+    }
+
+    @Test
+    void testDanglingYamlSymlinkRejected() throws Exception {
+        Path createdLink = assumeSymlink(
+            bossDir.resolve("dangling.yaml"),
+            bossDir.resolve("nonexistent.yaml")
+        );
+        if (createdLink == null) return;
+
+        assertTrue(Files.isSymbolicLink(bossDir.resolve("dangling.yaml")));
+        assertTrue(Files.exists(bossDir.resolve("dangling.yaml"), LinkOption.NOFOLLOW_LINKS));
+
+        assertNull(writer.create("dangling_yaml"),
+            "Creation with dangling .yaml symlink should be rejected");
+        assertTrue(Files.isSymbolicLink(bossDir.resolve("dangling.yaml")));
     }
 
     @Test
