@@ -119,6 +119,7 @@ public final class BossSpawner {
         }
 
         Mob spawnedMob = null;
+        Entity originalEntity = null;  // Retained outside try for all cleanup paths
         try {
             Entity spawned = world.spawnEntity(location, entityType,
                     CreatureSpawnEvent.SpawnReason.CUSTOM);
@@ -131,12 +132,21 @@ public final class BossSpawner {
 
             // Retain the original Entity independently of the Mob cast so that
             // a non-Mob entity may still be removed on cleanup.
-            Entity originalEntity = spawned;
+            originalEntity = spawned;
 
             if (!(spawned instanceof Mob)) {
+                String typeInfo;
+                try {
+                    typeInfo = spawned.getType().toString();
+                } catch (Exception ex) {
+                    typeInfo = "<type lookup failed>";
+                    logger.log(Level.SEVERE,
+                            "[EventForge] BossSpawner: failed to read entity type during rejection",
+                            ex);
+                }
                 logger.warning("[EventForge] BossSpawner: spawned entity is not a Mob: "
-                        + spawned.getType());
-                cleanupEntity(spawned, "non-Mob spawn result");
+                        + typeInfo);
+                cleanupEntity(originalEntity, "non-Mob spawn result");
                 return null;
             }
 
@@ -182,9 +192,10 @@ public final class BossSpawner {
         } catch (Exception ex) {
             logger.log(Level.SEVERE, "[EventForge] BossSpawner: failed to spawn boss '"
                     + config.id() + "'", ex);
-            // Clean up any entity that was created before the exception
-            if (spawnedMob != null) {
-                cleanupEntity(spawnedMob, "exception during spawn");
+            // Clean up any entity that was created before the exception,
+            // using the retained original Entity reference.
+            if (originalEntity != null) {
+                cleanupEntity(originalEntity, "exception during spawn");
             }
             return null;
         }

@@ -416,10 +416,52 @@ class BossSummonSubCommandTest {
             new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()));
 
         World world = mockWorld("test_world");
-        Player player = mockPlayer("test", world, new Location(world, 100, 64, 100));
+        List<String> sentMessages = new java.util.ArrayList<>();
+        Player player = (Player) Proxy.newProxyInstance(
+            Player.class.getClassLoader(),
+            new Class<?>[]{ Player.class },
+            (proxy, method, args) -> {
+                String n = method.getName();
+                switch (n) {
+                    case "getName": return "test";
+                    case "getLocation": return new Location(world, 100, 64, 100);
+                    case "getWorld": return world;
+                    case "hasPermission":
+                        String perm = (String) args[0];
+                        return perm.equals("eventforge.boss.summon");
+                    case "sendMessage":
+                        if (args != null && args.length > 0) {
+                            sentMessages.add(args[0].toString());
+                        }
+                        return null;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+
         cmd.execute(player, new String[]{"test_boss"});
 
-        assertEquals(1, spawnCount.get());
+        // Spawn operation invoked exactly once
+        assertEquals(1, spawnCount.get(), "Spawn operation should be invoked exactly once");
+        // A failure response is sent
+        assertFalse(sentMessages.isEmpty(), "Failure response should be sent");
+        // The response identifies the requested boss
+        assertTrue(sentMessages.stream().anyMatch(m -> m.contains("test_boss")),
+            "Failure response should mention the boss name");
+        // No success message is sent
+        assertFalse(sentMessages.stream().anyMatch(m -> m.contains("Summoned boss")),
+            "No success message should be sent");
+        // No BossInstance is registered
+        assertNull(manager.getInstance(UUID.randomUUID()), "No instance should be registered after failure");
+        assertEquals(0, manager.getActiveCount(), "No active instances after failure");
     }
 
     @Test

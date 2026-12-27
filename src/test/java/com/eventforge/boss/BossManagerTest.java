@@ -12,8 +12,12 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -109,32 +113,43 @@ class BossManagerTest {
     }
 
     static class FakeOwnershipMarker implements BossOwnershipMarker {
-        private final Set<UUID> markedUuids = new HashSet<>();
+        // Track by entity identity (object reference) rather than UUID only,
+        // so that one entity's metadata operations do not alter another
+        // entity's marker even if they share a UUID.
+        private final Set<Entity> marked = Collections.newSetFromMap(
+                new IdentityHashMap<Entity, Boolean>());
+        private final Set<Entity> cleared = Collections.newSetFromMap(
+                new IdentityHashMap<Entity, Boolean>());
+        private final Map<UUID, Entity> entityByUuid = new HashMap<>();
         private final Set<UUID> clearedUuids = new HashSet<>();
         private boolean throwOnMark = false;
         private RuntimeException markException = null;
+        private boolean partialMark = false;
+        private RuntimeException partialMarkException = null;
 
         @Override
         public void mark(Entity entity, BossId bossId) {
             if (partialMark) {
-                markedUuids.add(entity.getUniqueId());
+                marked.add(entity);
                 throw partialMarkException;
             }
             if (throwOnMark) {
                 throw markException;
             }
-            markedUuids.add(entity.getUniqueId());
+            marked.add(entity);
+            entityByUuid.put(entity.getUniqueId(), entity);
         }
 
         @Override
         public boolean isMarked(Entity entity) {
-            return markedUuids.contains(entity.getUniqueId());
+            return marked.contains(entity);
         }
 
         @Override
         public void clear(Entity entity) {
+            cleared.add(entity);
             clearedUuids.add(entity.getUniqueId());
-            markedUuids.remove(entity.getUniqueId());
+            marked.remove(entity);
         }
 
         void setThrowOnMark(boolean throwOnMark, RuntimeException exception) {
@@ -147,11 +162,12 @@ class BossManagerTest {
             this.partialMarkException = exception;
         }
 
-        private boolean partialMark = false;
-        private RuntimeException partialMarkException = null;
+        boolean isMarkedEntity(Entity entity) {
+            return marked.contains(entity);
+        }
 
-        boolean isMarkedUuid(UUID uuid) {
-            return markedUuids.contains(uuid);
+        boolean isClearedEntity(Entity entity) {
+            return cleared.contains(entity);
         }
 
         boolean isClearedUuid(UUID uuid) {
@@ -598,6 +614,97 @@ class BossManagerTest {
         assertEquals(countBefore, manager.getActiveCount());
         assertNotNull(manager.getInstance(firstUuid));
         assertFalse(duplicateMob.isValid(), "Duplicate entity should have been removed");
+    }
+
+    @Test
+    void testSpawnRollbackDuplicateSameMobReferenceNotRemoved() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        BossInstance first = manager.spawn(config, loc);
+        UUID firstUuid = first.entityUuid();
+        Mob firstMob = first.entity();
+        assertTrue(marker.isMarked(firstMob), "Original instance should be marked");
+
+        // Pass the SAME Mob reference back — same object, same UUID
+        spawnOp.setMobToSpawn(firstMob);
+
+        assertNull(manager.spawn(config, loc));
+
+        // Original instance preserved, no overwrite
+        assertEquals(1, manager.getActiveCount());
+        assertSame(first, manager.getInstance(firstUuid));
+        // Same Mob reference should NOT be removed on rollback
+        assertTrue(firstMob.isValid(), "Same Mob reference should not be removed");
+        // Original marker intact
+        assertTrue(marker.isMarked(firstMob), "Original entity marker should remain intact");
+    }
+
+    /* ----------------------------------------------------------------
+     * Strengthened failure-injection tests with removal-attempt counters
+     * ---------------------------------------------------------------- */
+
+    @Test
+    void testSpawnRollbackValidityThrowsWithRemovalAttempt() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        int[] removalAttempts = { 0 };
+        Mob throwingValidMob = (Mob) Proxy.newProxyInstance(
+            Mob.class.getClassLoader(),
+            new Class<?>[]{ Mob.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getUniqueId": return UUID.randomUUID();
+                    case "isValid": throw new RuntimeException("Validity check failed");
+                    case "isDead": return false;
+                    case "remove":
+                        removalAttempts[0]++;
+                        return null;
+                    case "getWorld": return null;
+                    case "getType": return EntityType.ZOMBIE;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+        spawnOp.setMobToSpawn(throwingValidMob);
+
+        // Force rollback by making the ownership marker throw on mark,
+        // so that the validity-check-during-rollback path is exercised.
+        RuntimeException markEx = new RuntimeException("Mark failed");
+        marker.setThrowOnMark(true, markEx);
+
+        assertNull(manager.spawn(config, loc));
+        assertEquals(0, manager.getActiveCount());
+        // Removal was attempted even though isValid() threw during rollback
+        assertEquals(1, removalAttempts[0], "Removal should be attempted once despite isValid() throwing");
     }
 
     @Test
