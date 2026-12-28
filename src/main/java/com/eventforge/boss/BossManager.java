@@ -143,9 +143,11 @@ public class BossManager implements Listener {
 
         Mob mob = null;
         BossInstance instance = null;
+        UUID uuid = null;  // Preserved UUID — assigned once after initial lookup
         boolean ownershipApplied = false;
         boolean uuidRegistered = false;
         boolean bossIdIndexed = false;
+        boolean mobShouldBeRemovedOnRollback = true;
 
         try {
             mob = spawnOperation.spawn(config, location);
@@ -153,7 +155,20 @@ public class BossManager implements Listener {
                 return null;
             }
 
-            UUID uuid = mob.getUniqueId();
+            // Store UUID immediately after successful lookup — never look it up again
+            uuid = mob.getUniqueId();
+
+            // Duplicate UUID protection BEFORE ownership marking:
+            // detect an already tracked UUID before applying metadata to the new entity.
+            if (activeInstances.containsKey(uuid)) {
+                BossInstance existing = activeInstances.get(uuid);
+                if (existing != null && existing.entity() == mob) {
+                    // Same Mob reference already tracked — do not remove it on rollback
+                    mobShouldBeRemovedOnRollback = false;
+                }
+                throw new IllegalStateException(
+                        "Duplicate entity UUID " + uuid + " already registered");
+            }
 
             instance = new BossInstance(
                     uuid, config.id(), config, mob, location);
@@ -163,11 +178,6 @@ public class BossManager implements Listener {
             ownershipApplied = true;
             ownershipMarker.mark(mob, config.id());
 
-            // Duplicate UUID protection: never replace an existing instance.
-            if (activeInstances.containsKey(uuid)) {
-                throw new IllegalStateException(
-                        "Duplicate entity UUID " + uuid + " already registered");
-            }
             activeInstances.put(uuid, instance);
             uuidRegistered = true;
 
@@ -179,16 +189,15 @@ public class BossManager implements Listener {
                     + "' (UUID: " + uuid + ")");
             return instance;
         } catch (Exception ex) {
-            // Rollback everything that was completed. Each rollback action
-            // runs independently so that one failure does not prevent the
-            // others. The original exception is logged and preserved.
+            // Rollback everything that was completed.
+            // Each rollback action runs independently so that one failure
+            // does not prevent the others. The original exception is logged
+            // and preserved.
             logger.log(Level.SEVERE, "[EventForge] BossManager: spawn failed for '"
                     + config.id() + "', rolling back", ex);
 
-            UUID uuid = mob == null ? null : mob.getUniqueId();
-
             // Rollback BossId index (identity-safe: only remove this UUID)
-            if (bossIdIndexed) {
+            if (bossIdIndexed && uuid != null) {
                 try {
                     Set<UUID> uuids = instancesByBossId.get(config.id());
                     if (uuids != null) {
@@ -204,10 +213,11 @@ public class BossManager implements Listener {
                 }
             }
 
-            // Rollback UUID registration
-            if (uuidRegistered && uuid != null) {
+            // Rollback UUID registration (identity-safe: never remove another
+            // instance's registration)
+            if (uuidRegistered && instance != null && uuid != null) {
                 try {
-                    activeInstances.remove(uuid);
+                    activeInstances.remove(uuid, instance);
                 } catch (Exception rollbackEx) {
                     logger.log(Level.SEVERE,
                             "[EventForge] BossManager: rollback failed removing UUID "
@@ -227,14 +237,26 @@ public class BossManager implements Listener {
                 }
             }
 
-            // Remove the spawned entity if it still exists
-            if (mob != null && mob.isValid()) {
+            // Best-effort removal: attempt removal even if validity inspection throws.
+            // If validity throws, treat as "likely valid" and attempt removal anyway.
+            if (mobShouldBeRemovedOnRollback && mob != null) {
+                boolean valid = false;
                 try {
-                    mob.remove();
-                } catch (Exception rollbackEx) {
+                    valid = mob.isValid();
+                } catch (Exception validEx) {
                     logger.log(Level.SEVERE,
-                            "[EventForge] BossManager: rollback failed removing entity "
-                                    + uuid, rollbackEx);
+                            "[EventForge] BossManager: validity check failed during rollback for UUID "
+                                    + uuid, validEx);
+                    valid = true;  // Best effort: try removal anyway
+                }
+                if (valid) {
+                    try {
+                        mob.remove();
+                    } catch (Exception rollbackEx) {
+                        logger.log(Level.SEVERE,
+                                "[EventForge] BossManager: rollback failed removing entity "
+                                        + uuid, rollbackEx);
+                    }
                 }
             }
 
@@ -304,7 +326,10 @@ public class BossManager implements Listener {
 
         Mob entity = instance.entity();
         if (instance.markRemoved()) {
-            activeInstances.remove(entityUuid);
+            // Identity-safe removal from primary UUID index
+            activeInstances.remove(entityUuid, instance);
+
+            // Remove from BossId secondary index
             Set<UUID> uuids = instancesByBossId.get(instance.bossId());
             if (uuids != null) {
                 uuids.remove(entityUuid);
@@ -312,18 +337,39 @@ public class BossManager implements Listener {
                     instancesByBossId.remove(instance.bossId());
                 }
             }
-            // Remove the actual entity if still valid
-            if (entity != null && entity.isValid()) {
+
+            // Remove the actual entity if still valid, independently protected
+            boolean removalSucceeded = false;
+            boolean entityConfirmedInvalid = false;
+            if (entity != null) {
+                boolean valid = false;
                 try {
-                    entity.remove();
+                    valid = entity.isValid();
                 } catch (Exception ex) {
                     logger.log(Level.SEVERE,
-                            "[EventForge] BossManager: failed to remove entity "
-                                    + entityUuid + " during removeInstance()", ex);
+                            "[EventForge] BossManager: validity check failed during removeInstance() for UUID "
+                                    + entityUuid, ex);
+                    valid = true;  // Best effort: try removal anyway
+                }
+                if (valid) {
+                    try {
+                        entity.remove();
+                        removalSucceeded = true;
+                    } catch (Exception ex) {
+                        logger.log(Level.SEVERE,
+                                "[EventForge] BossManager: failed to remove entity "
+                                        + entityUuid + " during removeInstance()", ex);
+                    }
+                } else {
+                    // isValid() returned false — entity is explicitly confirmed invalid
+                    entityConfirmedInvalid = true;
                 }
             }
-            // Clear ownership metadata safely
-            if (entity != null) {
+
+            // Clear ownership metadata only when removal succeeded or entity
+            // is explicitly confirmed invalid; preserve marker if removal failed
+            // so startup/chunk-load cleanup can still identify the entity.
+            if (entity != null && (removalSucceeded || entityConfirmedInvalid)) {
                 try {
                     ownershipMarker.clear(entity);
                 } catch (Exception ex) {
@@ -332,6 +378,7 @@ public class BossManager implements Listener {
                                     + entityUuid, ex);
                 }
             }
+
             logger.info("[EventForge] BossManager: boss '" + instance.bossId()
                     + "' removed (UUID: " + entityUuid + ")");
             return true;
@@ -345,25 +392,52 @@ public class BossManager implements Listener {
                 activeInstances.values());
         for (BossInstance instance : snapshot) {
             Mob entity = instance.entity();
-            if (entity != null && entity.isValid()) {
+            if (entity != null) {
+                boolean removalSucceeded = false;
+                boolean entityConfirmedInvalid = false;
                 try {
-                    entity.remove();
+                    boolean valid = entity.isValid();
+                    if (valid) {
+                        try {
+                            entity.remove();
+                            removalSucceeded = true;
+                        } catch (Exception ex) {
+                            logger.log(Level.SEVERE,
+                                    "[EventForge] BossManager: failed to remove entity "
+                                            + instance.entityUuid() + " during removeAll()", ex);
+                        }
+                    } else {
+                        // isValid() returned false — entity is explicitly confirmed invalid
+                        entityConfirmedInvalid = true;
+                    }
                 } catch (Exception ex) {
                     logger.log(Level.SEVERE,
-                            "[EventForge] BossManager: failed to remove entity "
-                                    + instance.entityUuid() + " during removeAll()", ex);
+                            "[EventForge] BossManager: validity check failed during removeAll() for UUID "
+                                    + instance.entityUuid(), ex);
+                    // Best effort: try removal even if validity inspection threw
+                    try {
+                        entity.remove();
+                        removalSucceeded = true;
+                    } catch (Exception removeEx) {
+                        logger.log(Level.SEVERE,
+                                "[EventForge] BossManager: failed to remove entity "
+                                        + instance.entityUuid() + " during removeAll()", removeEx);
+                    }
+                }
+
+                // Clear ownership metadata only when removal succeeded or entity
+                // is explicitly confirmed invalid; preserve marker if removal failed
+                if (removalSucceeded || entityConfirmedInvalid) {
+                    try {
+                        ownershipMarker.clear(entity);
+                    } catch (Exception ex) {
+                        logger.log(Level.SEVERE,
+                                "[EventForge] BossManager: failed to clear ownership for entity "
+                                        + instance.entityUuid() + " during removeAll()", ex);
+                    }
                 }
             }
             instance.markRemoved();
-            if (entity != null) {
-                try {
-                    ownershipMarker.clear(entity);
-                } catch (Exception ex) {
-                    logger.log(Level.SEVERE,
-                            "[EventForge] BossManager: failed to clear ownership for entity "
-                                    + instance.entityUuid() + " during removeAll()", ex);
-                }
-            }
         }
         activeInstances.clear();
         instancesByBossId.clear();
@@ -381,26 +455,54 @@ public class BossManager implements Listener {
         int cleaned = 0;
         for (BossInstance instance : snapshot) {
             Mob entity = instance.entity();
-            if (entity != null && entity.isValid()) {
+            if (entity != null) {
+                boolean removalSucceeded = false;
+                boolean entityConfirmedInvalid = false;
                 try {
-                    entity.remove();
-                    cleaned++;
+                    boolean valid = entity.isValid();
+                    if (valid) {
+                        try {
+                            entity.remove();
+                            cleaned++;
+                            removalSucceeded = true;
+                        } catch (Exception ex) {
+                            logger.log(Level.SEVERE,
+                                    "[EventForge] BossManager: failed to remove entity "
+                                            + instance.entityUuid() + " during shutdown", ex);
+                        }
+                    } else {
+                        // isValid() returned false — entity is explicitly confirmed invalid
+                        entityConfirmedInvalid = true;
+                    }
                 } catch (Exception ex) {
                     logger.log(Level.SEVERE,
-                            "[EventForge] BossManager: failed to remove entity "
-                                    + instance.entityUuid() + " during shutdown", ex);
+                            "[EventForge] BossManager: validity check failed during shutdown for UUID "
+                                    + instance.entityUuid(), ex);
+                    // Best effort: try removal even if validity inspection threw
+                    try {
+                        entity.remove();
+                        cleaned++;
+                        removalSucceeded = true;
+                    } catch (Exception removeEx) {
+                        logger.log(Level.SEVERE,
+                                "[EventForge] BossManager: failed to remove entity "
+                                        + instance.entityUuid() + " during shutdown", removeEx);
+                    }
+                }
+
+                // Clear ownership metadata only when removal succeeded or entity
+                // is explicitly confirmed invalid; preserve marker if removal failed
+                if (removalSucceeded || entityConfirmedInvalid) {
+                    try {
+                        ownershipMarker.clear(entity);
+                    } catch (Exception ex) {
+                        logger.log(Level.SEVERE,
+                                "[EventForge] BossManager: failed to clear ownership for entity "
+                                        + instance.entityUuid() + " during shutdown", ex);
+                    }
                 }
             }
             instance.markShutdown();
-            if (entity != null) {
-                try {
-                    ownershipMarker.clear(entity);
-                } catch (Exception ex) {
-                    logger.log(Level.SEVERE,
-                            "[EventForge] BossManager: failed to clear ownership for entity "
-                                    + instance.entityUuid() + " during shutdown", ex);
-                }
-            }
         }
         activeInstances.clear();
         instancesByBossId.clear();

@@ -15,7 +15,6 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.Objects;
 import java.util.logging.Level;
 import java.util.function.BooleanSupplier;
-
 /**
  * Spawns a validated boss definition into a specified world location.
  * <p>
@@ -120,6 +119,7 @@ public final class BossSpawner {
         }
 
         Mob spawnedMob = null;
+        Entity originalEntity = null;  // Retained outside try for all cleanup paths
         try {
             Entity spawned = world.spawnEntity(location, entityType,
                     CreatureSpawnEvent.SpawnReason.CUSTOM);
@@ -130,10 +130,23 @@ public final class BossSpawner {
                 return null;
             }
 
+            // Retain the original Entity independently of the Mob cast so that
+            // a non-Mob entity may still be removed on cleanup.
+            originalEntity = spawned;
+
             if (!(spawned instanceof Mob)) {
+                String typeInfo;
+                try {
+                    typeInfo = spawned.getType().toString();
+                } catch (Exception ex) {
+                    typeInfo = "<type lookup failed>";
+                    logger.log(Level.SEVERE,
+                            "[EventForge] BossSpawner: failed to read entity type during rejection",
+                            ex);
+                }
                 logger.warning("[EventForge] BossSpawner: spawned entity is not a Mob: "
-                        + spawned.getType());
-                spawned.remove();
+                        + typeInfo);
+                cleanupEntity(originalEntity, "non-Mob spawn result");
                 return null;
             }
 
@@ -143,28 +156,28 @@ public final class BossSpawner {
                 logger.warning("[EventForge] BossSpawner: spawned type '"
                         + spawnedMob.getType() + "' does not match configured '"
                         + entityType + "'");
-                spawnedMob.remove();
+                cleanupEntity(originalEntity, "wrong entity type");
                 spawnedMob = null;
                 return null;
             }
 
             if (spawnedMob.getWorld() != world) {
                 logger.warning("[EventForge] BossSpawner: spawned entity in wrong world");
-                spawnedMob.remove();
+                cleanupEntity(originalEntity, "wrong world");
                 spawnedMob = null;
                 return null;
             }
 
             if (!spawnedMob.isValid()) {
                 logger.warning("[EventForge] BossSpawner: spawned entity is not valid");
-                spawnedMob.remove();
+                cleanupEntity(originalEntity, "invalid entity");
                 spawnedMob = null;
                 return null;
             }
 
             if (spawnedMob.isDead()) {
                 logger.warning("[EventForge] BossSpawner: spawned entity is dead");
-                spawnedMob.remove();
+                cleanupEntity(originalEntity, "dead entity");
                 spawnedMob = null;
                 return null;
             }
@@ -179,10 +192,39 @@ public final class BossSpawner {
         } catch (Exception ex) {
             logger.log(Level.SEVERE, "[EventForge] BossSpawner: failed to spawn boss '"
                     + config.id() + "'", ex);
-            if (spawnedMob != null && spawnedMob.isValid()) {
-                spawnedMob.remove();
+            // Clean up any entity that was created before the exception,
+            // using the retained original Entity reference.
+            if (originalEntity != null) {
+                cleanupEntity(originalEntity, "exception during spawn");
             }
             return null;
+        }
+    }
+
+    /**
+     * Best-effort cleanup of a spawned entity. Validity inspection and removal
+     * are independently protected so one failure does not prevent the other.
+     * Exceptions from cleanup do not escape; they are logged.
+     */
+    private void cleanupEntity(Entity entity, String reason) {
+        if (entity == null) {
+            return;
+        }
+        boolean valid = false;
+        try {
+            valid = entity.isValid();
+        } catch (Exception ex) {
+            logger.log(Level.SEVERE,
+                    "[EventForge] BossSpawner: validity check failed during cleanup ("
+                            + reason + ")", ex);
+        }
+        // Attempt removal even if validity inspection failed - best effort cleanup
+        try {
+            entity.remove();
+        } catch (Exception ex) {
+            logger.log(Level.SEVERE,
+                    "[EventForge] BossSpawner: removal failed during cleanup ("
+                            + reason + ")", ex);
         }
     }
 
