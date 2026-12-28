@@ -124,6 +124,8 @@ class BossManagerTest {
         private final Set<UUID> clearedUuids = new HashSet<>();
         private boolean throwOnMark = false;
         private RuntimeException markException = null;
+        private boolean throwOnClear = false;
+        private RuntimeException clearException = null;
         private boolean partialMark = false;
         private RuntimeException partialMarkException = null;
 
@@ -150,11 +152,19 @@ class BossManagerTest {
             cleared.add(entity);
             clearedUuids.add(entity.getUniqueId());
             marked.remove(entity);
+            if (throwOnClear) {
+                throw clearException;
+            }
         }
 
         void setThrowOnMark(boolean throwOnMark, RuntimeException exception) {
             this.throwOnMark = throwOnMark;
             this.markException = exception;
+        }
+
+        void setThrowOnClear(boolean throwOnClear, RuntimeException exception) {
+            this.throwOnClear = throwOnClear;
+            this.clearException = exception;
         }
 
         void setPartialMark(boolean partialMark, RuntimeException exception) {
@@ -1550,5 +1560,244 @@ class BossManagerTest {
 
         assertTrue(manager.removeInstance(uuid));
         assertFalse(marker.isMarked(mob), "Ownership should be cleared after successful removal");
+    }
+
+    /* ----------------------------------------------------------------
+     * Invalid-entity ownership-clearing tests
+     * ---------------------------------------------------------------- */
+
+    @Test
+    void testRemoveInstanceInvalidEntityClearsOwnership() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        BossInstance instance = manager.spawn(config, loc);
+        UUID uuid = instance.entityUuid();
+
+        Mob invalidMob = (Mob) Proxy.newProxyInstance(
+            Mob.class.getClassLoader(),
+            new Class<?>[]{ Mob.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getUniqueId": return uuid;
+                    case "isValid": return false;
+                    case "isDead": return true;
+                    case "remove": return null;
+                    case "getWorld": return null;
+                    case "getType": return EntityType.ZOMBIE;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+        instance.setEntity(invalidMob);
+
+        assertTrue(manager.removeInstance(uuid));
+        assertEquals(0, manager.getActiveCount());
+        assertNull(manager.getInstance(uuid));
+        assertFalse(marker.isMarked(invalidMob),
+            "Ownership should be cleared for confirmed-invalid entity");
+    }
+
+    @Test
+    void testRemoveAllInvalidEntityClearsOwnership() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        BossInstance instance = manager.spawn(config, loc);
+        UUID uuid = instance.entityUuid();
+
+        Mob invalidMob = (Mob) Proxy.newProxyInstance(
+            Mob.class.getClassLoader(),
+            new Class<?>[]{ Mob.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getUniqueId": return uuid;
+                    case "isValid": return false;
+                    case "isDead": return true;
+                    case "remove": return null;
+                    case "getWorld": return null;
+                    case "getType": return EntityType.ZOMBIE;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+        instance.setEntity(invalidMob);
+
+        manager.removeAll();
+        assertEquals(0, manager.getActiveCount());
+        assertNull(manager.getInstance(uuid));
+        assertFalse(marker.isMarked(invalidMob),
+            "Ownership should be cleared for confirmed-invalid entity");
+    }
+
+    @Test
+    void testCloseInvalidEntityClearsOwnership() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        BossInstance instance = manager.spawn(config, loc);
+        UUID uuid = instance.entityUuid();
+
+        Mob invalidMob = (Mob) Proxy.newProxyInstance(
+            Mob.class.getClassLoader(),
+            new Class<?>[]{ Mob.class },
+            (proxy, method, args) -> {
+                String name = method.getName();
+                switch (name) {
+                    case "getUniqueId": return uuid;
+                    case "isValid": return false;
+                    case "isDead": return true;
+                    case "remove": return null;
+                    case "getWorld": return null;
+                    case "getType": return EntityType.ZOMBIE;
+                    default:
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class || rt == Boolean.class) return false;
+                        if (rt == int.class || rt == Integer.class) return 0;
+                        if (rt == double.class || rt == Double.class) return 0.0;
+                        if (rt == float.class || rt == Float.class) return 0.0f;
+                        if (rt == long.class || rt == Long.class) return 0L;
+                        if (rt == void.class) return null;
+                        return null;
+                }
+            }
+        );
+        instance.setEntity(invalidMob);
+
+        manager.close();
+        assertEquals(0, manager.getActiveCount());
+        assertNull(manager.getInstance(uuid));
+        assertFalse(marker.isMarked(invalidMob),
+            "Ownership should be cleared for confirmed-invalid entity");
+    }
+
+    /* ----------------------------------------------------------------
+     * Marker clear failure tests (logged, not thrown)
+     * ---------------------------------------------------------------- */
+
+    @Test
+    void testRemoveInstanceMarkerClearFailureLoggedNotThrown() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        BossInstance instance = manager.spawn(config, loc);
+        UUID uuid = instance.entityUuid();
+        Mob mob = instance.entity();
+
+        marker.setThrowOnClear(true, new RuntimeException("Clear failed"));
+
+        assertTrue(manager.removeInstance(uuid));
+        assertEquals(0, manager.getActiveCount());
+        assertNull(manager.getInstance(uuid));
+        assertTrue(marker.isClearedEntity(mob),
+            "Clear should have been attempted on the entity even though it threw");
+    }
+
+    @Test
+    void testRemoveAllMarkerClearFailureLoggedNotThrown() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        BossInstance instance = manager.spawn(config, loc);
+        UUID uuid = instance.entityUuid();
+        Mob mob = instance.entity();
+
+        marker.setThrowOnClear(true, new RuntimeException("Clear failed"));
+
+        assertDoesNotThrow(() -> manager.removeAll());
+        assertEquals(0, manager.getActiveCount());
+        assertNull(manager.getInstance(uuid));
+        assertTrue(marker.isClearedEntity(mob),
+            "Clear should have been attempted on the entity even though it threw");
+    }
+
+    @Test
+    void testCloseMarkerClearFailureLoggedNotThrown() {
+        FakeOwnershipMarker marker = new FakeOwnershipMarker();
+        FakeSpawnOperation spawnOp = new FakeSpawnOperation();
+        FakeServerThreadChecker threadChecker = new FakeServerThreadChecker();
+        FakeWorldProvider worldProvider = new FakeWorldProvider();
+
+        BossManager manager = new BossManager(
+            new com.eventforge.util.EventForgeLogger(java.util.logging.Logger.getGlobal()),
+            spawnOp, marker, threadChecker, worldProvider);
+
+        BossConfig config = makeConfig("test_boss", EntityType.ZOMBIE, true);
+        Location loc = new Location(null, 100, 64, 100);
+
+        BossInstance instance = manager.spawn(config, loc);
+        UUID uuid = instance.entityUuid();
+        Mob mob = instance.entity();
+
+        marker.setThrowOnClear(true, new RuntimeException("Clear failed"));
+
+        assertDoesNotThrow(() -> manager.close());
+        assertEquals(0, manager.getActiveCount());
+        assertNull(manager.getInstance(uuid));
+        assertTrue(marker.isClearedEntity(mob),
+            "Clear should have been attempted on the entity even though it threw");
     }
 }
